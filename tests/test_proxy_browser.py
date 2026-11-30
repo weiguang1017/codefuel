@@ -98,9 +98,10 @@ async def test_real_requests_use_only_the_selected_account_proxy(local_proxy, mo
         if flow_kind == 'balance':
             provider = replace(PROVIDERS['anyrouter'], domain=target, use_proxy=True)
             async with BrowserSession(provider, {'session': 'fixture'}, proxy=browser_proxy(config)) as session:
+                await session.page.goto(target + provider.checkin_page)
                 response = await session.request('/api/user/self', '7')
                 assert response['body']['data']['id'] == 7
-            assert '/login' in proxy.requests and '/api/user/self' in proxy.requests
+            assert '/profile' in proxy.requests and '/api/user/self' in proxy.requests
         elif flow_kind == 'password_context':
             settings = load_browser_login_settings('fixture', 'anyrouter', persist_profile=False)
             context = await launch_login_context(settings, use_proxy=True, proxy_override=browser_proxy(config))

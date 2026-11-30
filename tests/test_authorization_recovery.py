@@ -23,7 +23,7 @@ def site():
         def do_GET(self):
             path = urlsplit(self.path).path
             status, kind, cookie = 200, 'text/html; charset=utf-8', None
-            if path == '/login':
+            if path in ('/login', '/sign-in'):
                 if self.server.callback_mode:
                     body = '''<button onclick="window.open('/oauth/github')">GitHub</button>
                         <script>localStorage.setItem('status',JSON.stringify({github_client_id:'fixture'}))</script>'''

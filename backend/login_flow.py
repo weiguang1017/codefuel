@@ -15,6 +15,7 @@ from .providers import PROVIDERS, BROWSER_METHODS, supports
 from .quota import quota_snapshot
 from .protocols import is_sub2api, response_data, profile_snapshot, resolve_custom_protocol, ProtocolMismatch
 from .cookies import site_cookies
+from . import anyrouter
 from .browser_identity import chrome_user_agent
 from .proxy import normalize_proxy, browser_proxy, proxy_failure_message
 from .popups import setup_notice_guard
@@ -130,6 +131,8 @@ class LoginEvidence:
         if _origin(response.url) != _origin(self.provider.domain):
             return
         login_paths = {'/api/user/login'}
+        if self.provider.checkin_page:
+            login_paths.add(anyrouter.REFRESH_PATH + '/refresh')
         if self.method in OAUTH_LABELS:
             login_paths.add(f'/api/oauth/{self.method}')
         elif self.method == 'manual':
@@ -174,6 +177,10 @@ class LoginEvidence:
             if not isinstance(body, dict) or body.get('success') is not True or body.get('message') == 'bind':
                 return
             data = body.get('data')
+            modern = (self.provider.checkin_page and is_login and isinstance(data, dict)
+                      and isinstance(data.get('user'), dict))
+            if modern:
+                data = data['user']
             if (not isinstance(data, dict) or isinstance(data.get('id'), bool)
                     or not str(data.get('id', '')).isdigit() or int(data['id']) <= 0):
                 return
@@ -188,7 +195,11 @@ class LoginEvidence:
             for value in values:
                 parsed = SimpleCookie()
                 parsed.load(value)
-                if 'session' in parsed and parsed['session'].value == cookie:
+                if modern:
+                    issued = parsed.get(anyrouter.REFRESH_COOKIE)
+                    if issued and anyrouter.COOKIE_PREFIX + issued.value == cookie:
+                        matches = True
+                elif 'session' in parsed and parsed['session'].value == cookie:
                     matches = True
             if not matches or sequence != self.sequence:
                 return
@@ -198,7 +209,8 @@ class LoginEvidence:
                 # /user/self is authoritative for money, even when login succeeds.
                 profile.pop('quota', None)
                 profile.pop('used_quota', None)
-                profile['_login_response'] = True
+                if not modern:
+                    profile['_login_response'] = True
             self.latest = (profile, cookie, time.monotonic(), page)
             self.changed.set()
         except Exception:
@@ -437,7 +449,8 @@ class LoginFlow:
 
     async def _run(self, session):
         async with self.window_lock:
-            if session.method == 'linuxdo' and (session.provider == 'agentrouter' or PROVIDERS[session.provider].custom):
+            anyrouter_reauth = session.provider == 'anyrouter' and session.account_id is not None
+            if anyrouter_reauth or (session.method == 'linuxdo' and (session.provider == 'agentrouter' or PROVIDERS[session.provider].custom)):
                 from .native_login import run_native_login
                 await run_native_login(self, session)
             else:
@@ -1203,6 +1216,10 @@ class LoginFlow:
         return False
 
     async def _session_cookie(self, context, provider):
+        if provider.checkin_page:
+            token = await anyrouter.refresh_cookie(context, provider.domain)
+            if token:
+                return anyrouter.COOKIE_PREFIX + token
         if is_sub2api(provider):
             for page in reversed(context.pages):
                 if _origin(page.url) != _origin(provider.domain):

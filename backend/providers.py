@@ -27,6 +27,7 @@ class Provider(ProviderConfig):
     quota_per_unit: float = 500000
     currency: str = 'USD'
     login_api_path: str = '/api/user/login'
+    checkin_page: str | None = None
 
 
 class CustomProviderIn(BaseModel):
@@ -113,8 +114,9 @@ class CustomProviderIn(BaseModel):
 
 PROVIDERS = {
     'anyrouter': Provider(name='anyrouter', display_name='AnyRouter', domain='https://anyrouter.top',
+        login_path='/sign-in', sign_in_path=None, checkin_page='/profile', template='profile',
         bypass_method='waf_cookies', waf_cookie_names=['acw_tc', 'cdn_sec_tc', 'acw_sc__v2'], persist_profile=False,
-        oauth_navigation_paths=('/register', '/login')),
+        oauth_navigation_paths=('/sign-up', '/sign-in')),
     'agentrouter': Provider(name='agentrouter', display_name='AgentRouter', domain='https://agentrouter.org',
         sign_in_path=None, logout_path='/api/user/logout', bypass_method='waf_cookies', waf_cookie_names=['acw_tc'], use_proxy=True, persist_profile=False),
 }

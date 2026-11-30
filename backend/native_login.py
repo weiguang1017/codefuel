@@ -197,7 +197,53 @@ async def _prepare_native_site(native, flow, session, provider):
             context.remove_listener('request', on_request)
 
 
+async def _verified_anyrouter_return(flow, page, provider, cookie):
+    """Bind a rotating cookie to the site's own refresh and profile responses in this tab."""
+    from http.cookies import SimpleCookie
+    from . import anyrouter
+
+    async def rotation(response):
+        # Chrome need not expose Set-Cookie. Read the scoped cookie from the jar at
+        # refresh time and require the same value after the authenticated profile read.
+        issued = await flow._session_cookie(page.context, provider)
+        sent = SimpleCookie(await response.request.header_value('cookie') or '')
+        original = sent.get(anyrouter.REFRESH_COOKIE)
+        if not original or anyrouter.COOKIE_PREFIX + original.value != cookie:
+            return None
+        body = await response.json()
+        data = body.get('data') if isinstance(body, dict) and body.get('success') is True else None
+        user = data.get('user') if isinstance(data, dict) else None
+        if isinstance(user, dict) and type(user.get('id')) is int and issued and issued.startswith(anyrouter.COOKIE_PREFIX):
+            return user['id'], issued
+        return None
+
+    observed = None
+    def observe(response):
+        nonlocal observed
+        if (observed is None and response.ok and anyrouter.matches_response(
+                response, page, provider.domain + anyrouter.REFRESH_PATH + '/refresh', 'POST')):
+            observed = asyncio.create_task(rotation(response))
+
+    page.on('response', observe)
+    try:
+        profile = await anyrouter.read_profile(page, provider)
+        if not profile:
+            return None
+        current = await flow._session_cookie(page.context, provider)
+        if current == cookie:
+            return profile, cookie
+        if observed and await asyncio.wait_for(observed, 4) == (profile['id'], current):
+            return profile, current
+        return None
+    finally:
+        page.remove_listener('response', observe)
+        if observed:
+            observed.cancel()
+            await asyncio.gather(observed, return_exceptions=True)
+
+
 async def _run_native_session(flow, session, provider, executable):
+    from . import anyrouter
     from .login_flow import ACTIVE_STATUSES, WINDOW_TIMEOUT, PROVIDERS, _origin, verify_target_profile, chrome_user_agent
     from .protocols import ProtocolMismatch
     from .proxy import browser_proxy
@@ -213,13 +259,18 @@ async def _run_native_session(flow, session, provider, executable):
         async with NativeChrome(executable, provider.domain + provider.login_path, proxy) as native:
             session.status, session.stage = 'waiting', 'native_login'
             session.verification_paused, session.verification_auto = True, False
-            session.message = '正在打开原生 Chrome；将自动处理本站登录协议并查找 LinuxDO 入口。真人验证请在浏览器中完成。'
+            anyrouter_reauth = provider.name == 'anyrouter'
+            if anyrouter_reauth:
+                session.method = 'manual'  # The user chooses the actual method on the official page.
+            session.message = ('请在 Chrome 的 AnyRouter 登录页选择要使用的登录方式，返回本站后将核对原账号。'
+                               if anyrouter_reauth else '正在打开原生 Chrome；将自动处理本站登录协议并查找 LinuxDO 入口。真人验证请在浏览器中完成。')
             if native.proxy_auth_required:
                 session.message += ' 如 Chrome 要求代理认证，请手动输入代理用户名和密码。'
             deadline = time.monotonic() + WINDOW_TIMEOUT
             entry_attempted = False
             site_since = returned_since = None
             upstream_seen = False
+            was_returned = False
             while time.monotonic() < deadline:
                 if session.cancelled or session.status not in ACTIVE_STATUSES:
                     return
@@ -233,13 +284,27 @@ async def _run_native_session(flow, session, provider, executable):
                     session.status, session.message = 'cancelled', '登录窗口已关闭，未保存账号。'
                     return
                 provider = PROVIDERS[session.provider]
-                pending = flow._upstream_auth_pending(session, SimpleNamespace(pages=pages))
+                tabs = SimpleNamespace(pages=pages)
+                if anyrouter_reauth:
+                    # A legacy account's saved method can be absent from today's login page.
+                    # Follow the provider the user actually opened in this isolated window.
+                    for method in ('linuxdo', 'github'):
+                        callback = any(_origin(p.url) == _origin(provider.domain)
+                                       and urlsplit(p.url).path.rstrip('/') == f'/oauth/{method}' for p in pages)
+                        if callback or flow._upstream_auth_pending(SimpleNamespace(method=method), tabs):
+                            session.method = method
+                            break
+                pending = flow._upstream_auth_pending(session, tabs)
                 challenge = has_challenge(pages)
                 upstream_seen = upstream_seen or pending
                 homes = [p for p in pages if flow._linuxdo_home(p.url)]
                 returned = [p for p in pages if _origin(p.url) == _origin(provider.domain)
                             and not flow._is_login_page(p.url, provider)
                             and not urlsplit(p.url).path.startswith(('/oauth', '/api/', '/auth/'))]
+                if anyrouter_reauth:
+                    # A same-tab return can finish between polls. This window started empty.
+                    upstream_seen = upstream_seen or (bool(returned) and not was_returned)
+                    was_returned = bool(returned)
                 requested = session.resume_event.is_set();session.resume_event.clear()
                 continued = session.oauth_continue_event.is_set();session.oauth_continue_event.clear()
                 own = [p for p in pages if _origin(p.url) == _origin(provider.domain)]
@@ -258,9 +323,10 @@ async def _run_native_session(flow, session, provider, executable):
                 session.oauth_continue_available = False
                 if pending or challenge:
                     site_since = returned_since = None
-                    session.status, session.stage = 'waiting', 'native_login'
-                    session.verification_paused, session.verification_auto = True, False
-                    session.message = '请在原生 Chrome 中完成 LinuxDO 登录、真人验证和授权；验证期间应用不连接页面驱动，返回本站后自动保存。'
+                    session.status, session.stage = 'waiting', 'waiting_upstream' if anyrouter_reauth and pending else 'native_login'
+                    session.verification_paused, session.verification_auto = not (anyrouter_reauth and pending), False
+                    session.message = ('请在 Chrome 中完成网站登录或验证，返回 AnyRouter 后将自动核对身份。'
+                                       if anyrouter_reauth else '请在原生 Chrome 中完成 LinuxDO 登录、真人验证和授权；验证期间应用不连接页面驱动，返回本站后自动保存。')
                     await asyncio.sleep(POLL_INTERVAL);continue
                 ready = bool(returned) and upstream_seen
                 returned_since = (returned_since or time.monotonic()) if ready else None
@@ -273,13 +339,24 @@ async def _run_native_session(flow, session, provider, executable):
                         for page in reversed(context.pages):
                             if _origin(page.url) != _origin(provider.domain) or flow._is_login_page(page.url, provider):
                                 continue
+                            if urlsplit(page.url).path.startswith(('/oauth', '/api/', '/auth/')):
+                                continue
                             from .protocols import resolve_custom_protocol
                             provider = await resolve_custom_protocol(page, provider, flow.store)
                             await accept_site_agreements(page, provider.domain)
                             cookie = await flow._session_cookie(context, provider)
                             if not cookie: continue
-                            try: profile = await verify_target_profile(page, provider)
-                            except Exception: profile = None
+                            if anyrouter_reauth and cookie.startswith(anyrouter.COOKIE_PREFIX):
+                                try:
+                                    verified = await _verified_anyrouter_return(flow, page, provider, cookie)
+                                except (PlaywrightError, TimeoutError, ValueError):
+                                    verified = None
+                                if not verified:
+                                    continue
+                                profile, cookie = verified
+                            else:
+                                try: profile = await verify_target_profile(page, provider)
+                                except Exception: profile = None
                             if profile and cookie == await flow._session_cookie(context, provider):
                                 if session.provider == 'agentrouter':
                                     session.oauth_user_agent = await chrome_user_agent(browser)
@@ -289,7 +366,7 @@ async def _run_native_session(flow, session, provider, executable):
                 elif requested and returned:
                     # Explicit verification retry, after an earlier blocked balance/identity request.
                     upstream_seen = True;returned_since = None
-                elif any(flow._is_login_page(p.url, provider) for p in own) and not entry_attempted:
+                elif not anyrouter_reauth and not entry_attempted and any(flow._is_login_page(p.url, provider) for p in own):
                     site_since = site_since or time.monotonic()
                     if time.monotonic() - site_since >= RETURN_SETTLE:
                         entry_attempted = True

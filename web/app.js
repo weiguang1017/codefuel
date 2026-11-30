@@ -235,9 +235,9 @@ function syncCredentialLabels(){
   const userLabel=$('#credential-user-label');if(userLabel)userLabel.textContent=sub2api?'站内用户 ID':'API User';
   const user=$('[name="api_user"]');if(user&&!state.editing)user.placeholder=sub2api?'本站用户信息接口返回的用户 ID':'当前站点用户标识请求头的值';
   const label=$('#credential-session-label');
-  if(label)label.textContent=sub2api?'登录 Token（不是 API Key）':'Session Cookie';
+  if(label)label.textContent=sub2api?'登录 Token（不是 API Key）':provider?.id==='anyrouter'?'Session Cookie（new_api_refresh=值）':'Session Cookie';
   const session=$('[name="session"]');
-  if(session&&!state.editing)session.placeholder=sub2api?'本站 localStorage 中 auth_token 的值':'仅填写当前平台 session 的值';
+  if(session&&!state.editing)session.placeholder=sub2api?'本站 localStorage 中 auth_token 的值':provider?.id==='anyrouter'?'new_api_refresh=…':'仅填写当前平台 session 的值';
 }
 function settingsModal(){const s=state.data.settings;modal(`<div class="modal-head"><div><h2>定时设置</h2><p>任务由本地后台执行，关闭此页面不会中断。</p></div><button class="icon-button" data-action="close">${icon('x')}</button></div><form id="settings-form"><div class="settings-line"><div><b>启用自动签到</b><p>仅为已启用的账号安排定时任务</p></div><button type="button" class="switch ${s.scheduler_enabled?'on':''}" data-action="modal-switch"></button></div><div class="settings-line"><div><b>统一执行间隔</b><p>保存后将应用到所有账号</p></div><select name="interval_hours">${[3,6,12,24].map(h=>`<option value="${h}" ${s.interval_hours===h?'selected':''}>每 ${h} 小时</option>`).join('')}</select></div><input type="hidden" name="scheduler_enabled" value="${s.scheduler_enabled}"><div class="notice" style="margin-top:20px">${icon('info')}电脑关机、休眠或退出后台后无法执行；恢复运行时会补做一次到期任务。站点可能尚未到领取时间，此时会记录为「已签到」。</div><div class="modal-actions"><button type="button" class="button secondary" data-action="close">取消</button><button class="button primary" type="submit">保存设置</button></div></form>`);}
 async function checkUpdate(manual=false){
@@ -449,7 +449,7 @@ document.addEventListener('click',async e=>{const btn=e.target.closest('button')
  else if(btn.dataset.action==='continue-oauth'){const q=state.loginQueue;if(queueActive(q)&&q.session&&q.items[q.index].canContinueOAuth){q.items[q.index].canContinueOAuth=false;q.items[q.index].status='oauth_returning';q.items[q.index].message='正在返回原站点继续授权…';renderLoginQueue(q);await api(`/api/login/${encodeURIComponent(q.session)}/continue-oauth`,{method:'POST',body:{}});}}
  else if(btn.dataset.action==='retry-poll'){const q=state.loginQueue;if(queueActive(q)&&q.items[q.index].status==='network')void pollLogin(q);}
  else if(btn.dataset.action==='connect-platform'){const a=state.data.accounts.find(x=>x.id===Number(btn.dataset.id));if(a&&isOAuth(a.login_via))accountModal(null,a);}
- else if(btn.dataset.action==='relogin'){const a=state.data.accounts.find(x=>x.id===Number(btn.dataset.id));if(!a)return;const method=isBrowser(a.login_via)?a.login_via:'manual';launchLogin({provider:a.provider,method,interval_hours:a.interval_hours,name:a.name,account_id:a.id});}
+ else if(btn.dataset.action==='relogin'){const a=state.data.accounts.find(x=>x.id===Number(btn.dataset.id));if(!a)return;const method=a.provider==='anyrouter'?'manual':isBrowser(a.login_via)?a.login_via:'manual';launchLogin({provider:a.provider,method,interval_hours:a.interval_hours,name:a.name,account_id:a.id});}
  else if(btn.dataset.action==='dismiss-update'){state.updateDismissed=state.update?.latest;closeModal();}
  else if(btn.dataset.action==='start-update'){btn.disabled=true;await api('/api/update/install',{method:'POST',body:{}});state.updating=true;clearTimeout(updatePoll);renderUpdateProgress({phase:'downloading',percent:0,received:0,total:state.update?.asset?.size||0,version:state.update?.latest});void pollUpdate();}
  else if(btn.dataset.action==='add')accountModal();

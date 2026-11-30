@@ -399,14 +399,12 @@ async def test_browser_session_primes_site_before_account_session(monkeypatch):
         assert session.page is not None
 
     assert [event[0] for event in events] == [
-        'launch', 'new_context', 'new_page', 'prepare', 'goto', 'cookies', 'goto', 'close',
+        'launch', 'new_context', 'new_page', 'prepare', 'goto', 'cookies', 'close',
     ]
     assert events[0][1] == {'headless': True}
     assert events[4][1] == 'https://anyrouter.top'
     assert events[4][2] == 60_000
     assert events[5] == ('cookies', ['session'])
-    assert events[6][1] == 'https://anyrouter.top/login'
-    assert events[6][2] == 60_000
 
 
 @pytest.mark.asyncio
@@ -513,8 +511,8 @@ async def test_spa_self_redirect_abort_is_not_a_checkin_failure(monkeypatch):
 
         async def goto(self, url, **kwargs):
             self.calls += 1
-            if self.calls == 2:
-                self.url = 'https://anyrouter.top/login'
+            if self.calls == 1:
+                self.url = 'https://anyrouter.top/sign-in'
                 raise PlaywrightError('Page.goto: net::ERR_ABORTED at ' + url)
 
         async def wait_for_load_state(self, *args, **kwargs):
@@ -599,7 +597,7 @@ async def test_browser_startup_error_is_not_misreported_as_manual_required(db, m
         return SimpleNamespace(cookies={'session': 'x'}, api_user='123')
 
     class BrokenSession:
-        def __init__(self, *args):
+        def __init__(self, *args, **kwargs):
             pass
 
         async def __aenter__(self):
@@ -1080,7 +1078,8 @@ async def test_target_cookie_domain_isolation(db, domain, accepted):
     cookies = AsyncMock(return_value=[{'name': 'session', 'domain': domain, 'value': 'test-cookie', 'path': '/'}])
     result = await LoginFlow(db)._session_cookie(SimpleNamespace(cookies=cookies), PROVIDERS['anyrouter'])
     assert result == ('test-cookie' if accepted else None)
-    cookies.assert_awaited_once_with(['https://anyrouter.top/api/user/self'])
+    assert [c.args[0] for c in cookies.await_args_list] == [
+        ['https://anyrouter.top/api/user/auth/refresh'], ['https://anyrouter.top/api/user/self']]
 
 
 @pytest.mark.asyncio
@@ -1366,7 +1365,7 @@ async def test_anyrouter_oauth_navigates_register_then_login_when_missing(db, mo
     from backend.providers import PROVIDERS
     flow = LoginFlow(db)
     provider = PROVIDERS['anyrouter']
-    page = SimpleNamespace(url=provider.domain + '/login')
+    page = SimpleNamespace(url=provider.domain + provider.login_path)
     session = LoginSession('anyrouter', method, '导航测试')
     click = AsyncMock(side_effect=[False, True])
     nav = AsyncMock(return_value=True)
@@ -1374,7 +1373,7 @@ async def test_anyrouter_oauth_navigates_register_then_login_when_missing(db, mo
     monkeypatch.setattr(flow, '_navigate_login_link', nav)
     assert await flow._open_oauth(None, page, session, provider)
     assert click.await_count == 2
-    assert [call.args[2:] for call in nav.await_args_list] == [('/login', '/register'), ('/register', '/login')]
+    assert [call.args[2:] for call in nav.await_args_list] == [('/sign-in', '/sign-up'), ('/sign-up', '/sign-in')]
     assert db.accounts() == []
 
 
@@ -1391,7 +1390,7 @@ async def test_visible_oauth_does_not_navigate_registration(db, monkeypatch, pro
     nav = AsyncMock()
     monkeypatch.setattr(flow, '_click_oauth', click)
     monkeypatch.setattr(flow, '_navigate_login_link', nav)
-    assert await flow._open_oauth(None, SimpleNamespace(url=provider.domain + '/login'),
+    assert await flow._open_oauth(None, SimpleNamespace(url=provider.domain + provider.login_path),
                                 LoginSession(provider_id, 'linuxdo', '测试'), provider)
     click.assert_awaited_once()
     nav.assert_not_awaited()
@@ -1427,7 +1426,7 @@ async def test_anyrouter_cancel_after_register_stops_navigation(db, monkeypatch)
     nav = AsyncMock(side_effect=navigate)
     monkeypatch.setattr(flow, '_click_oauth', click)
     monkeypatch.setattr(flow, '_navigate_login_link', nav)
-    assert not await flow._open_oauth(None, SimpleNamespace(url='https://anyrouter.top/login'), session, PROVIDERS['anyrouter'])
+    assert not await flow._open_oauth(None, SimpleNamespace(url='https://anyrouter.top/sign-in'), session, PROVIDERS['anyrouter'])
     click.assert_awaited_once()
     nav.assert_awaited_once()
     assert db.accounts() == []
@@ -1726,7 +1725,7 @@ async def test_cancel_paused_verification_never_saves(db, isolated_profile_windo
         window.session.account_id = window.session.account = account_id
     before = [dict(row) for row in db.accounts()]
     window.page.evaluate.return_value = {'status': 200, 'url': window.response_url, 'nonJson': True}
-    window.session.task = asyncio.create_task(window.flow._run(window.session))
+    window.session.task = asyncio.create_task(window.flow._run_window(window.session))
     try:
         await asyncio.wait_for(window.pauses.get(), 2)
         assert window.flow.cancel(window.session.id)
@@ -2231,6 +2230,25 @@ def engine_responses(monkeypatch):
     return install
 
 
+
+@pytest.fixture
+def profile_results(monkeypatch):
+    from backend import anyrouter, engine
+    def install(profiles, clicks):
+        class Session:
+            def __init__(self, provider, cookies, **options):
+                self.provider = provider
+                self.context = SimpleNamespace(cookies=AsyncMock(return_value=[]))
+                self.page = object()
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): pass
+            async def export_site_cookies(self): return []
+        monkeypatch.setattr(engine, 'BrowserSession', Session)
+        monkeypatch.setattr(anyrouter, 'read_profile', AsyncMock(side_effect=profiles))
+        monkeypatch.setattr(anyrouter, 'click_checkin', AsyncMock(side_effect=clicks))
+    return install
+
+
 def profile_response(quota=50000000, used=0):
     return {'status': 200, 'body': {'success': True, 'data': {'id': 7, 'quota': quota, 'used_quota': used}}}
 
@@ -2309,12 +2327,12 @@ async def test_cached_oauth_needing_manual_attention_preserves_site_session(db, 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('body', [None, {}, {'quota': 0}, {'quota': True, 'used_quota': 0},
                                  {'quota': 'bad', 'used_quota': 0}])
-async def test_anyrouter_success_with_missing_balance_does_not_write_zero(db, engine_responses, body):
+async def test_anyrouter_success_with_missing_balance_does_not_write_zero(db, profile_results, body):
     from backend.engine import CheckinEngine
     i = db.add_account(account(auth_mode='session', session='saved', api_user='7'))
     db.patch(i, balance=100, used_quota=0, total_quota=100)
-    engine_responses([profile_response(), {'status': 200, 'body': {'success': True}},
-                      {'status': 200, 'body': {'success': True, 'data': body}}])
+    profile_results([profile_response()['body']['data'], {'id': 7, **(body or {})}],
+                    [('success', '页面已确认签到。', None)])
     row = db.account(i)
     r = await CheckinEngine().run(row, db.credentials(row))
     db.finish_run(db.begin_run(row, 'manual'), i, r, 'manual')
@@ -2326,14 +2344,13 @@ async def test_anyrouter_success_with_missing_balance_does_not_write_zero(db, en
 
 
 @pytest.mark.asyncio
-async def test_anyrouter_reward_uses_total_quota_and_repeat_adds_nothing(db, engine_responses):
+async def test_anyrouter_reward_uses_total_quota_and_repeat_adds_nothing(db, profile_results):
     from backend.engine import CheckinEngine
     i = db.add_account(account(auth_mode='session', session='saved', api_user='7'))
     row = db.account(i)
-    engine_responses([profile_response(), {'status': 200, 'body': {'success': True}},
-                      profile_response(62000000, 500000), profile_response(62000000, 500000),
-                      {'status': 200, 'body': {'success': False, 'message': '今日已签到'}},
-                      profile_response(62000000, 500000)])
+    after = profile_response(62000000, 500000)['body']['data']
+    profile_results([profile_response()['body']['data'], after, after],
+                    [('success', '页面已确认签到。', None), ('already_checked', '今日已签到。', 0)])
     first = await CheckinEngine().run(row, db.credentials(row))
     second = await CheckinEngine().run(row, db.credentials(row))
     assert (first['status'], first['reward'], first['after_balance']) == ('success', 25, 124)
@@ -2392,10 +2409,12 @@ def test_oauth_cookie_cache_is_domain_limited_and_ignores_expired_cookies():
 
 
 @pytest.mark.asyncio
-async def test_anyrouter_balance_timeout_preserves_acknowledged_success(db, engine_responses):
+async def test_anyrouter_balance_timeout_preserves_acknowledged_success(db, profile_results):
     from backend.engine import CheckinEngine
     i = db.add_account(account(auth_mode='session', session='saved', api_user='7'))
-    engine_responses([profile_response(), {'status': 200, 'body': {'success': True}}, TimeoutError()])
+    from playwright.async_api import TimeoutError as PlaywrightTimeout
+    profile_results([profile_response()['body']['data'], PlaywrightTimeout('fixture')],
+                    [('success', '页面已确认签到。', None)])
     r = await CheckinEngine().run(db.account(i), db.credentials(db.account(i)))
     assert r['status'] == 'success'
     assert r['reward'] is None

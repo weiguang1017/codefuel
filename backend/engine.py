@@ -12,6 +12,7 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from .providers import PROVIDERS
+from . import anyrouter
 from .quota import quota_snapshot
 from .protocols import is_sub2api, response_data, profile_snapshot, ProtocolMismatch
 from .agreements import setup_agreement_guard, accept_site_agreements
@@ -108,7 +109,7 @@ class BrowserSession:
             host = urlparse(self.provider.domain).hostname
             self.page = await context.new_page()
             await prepare_browser_page(self.page)
-            if self.provider.sign_in_path is None and self.provider.waf_cookie_names:
+            if self.provider.name == 'agentrouter' and self.provider.waf_cookie_names:
                 # Match the upstream AgentRouter flow: complete the site's WAF bootstrap
                 # before attaching the account session, then require its acw_tc cookie.
                 await self._goto(self.provider.domain + self.provider.login_path)
@@ -122,10 +123,15 @@ class BrowserSession:
             else:
                 # Let the site issue its own WAF cookies before the account session is added.
                 await self._goto(self.provider.domain)
-            await context.add_cookies([
+            restored = [
                 {'name': name, 'value': value, 'domain': host, 'path': '/'}
                 for name, value in self.cookies.items()
-            ])
+            ]
+            if self.provider.checkin_page:
+                for cookie in restored:
+                    if cookie['name'] == anyrouter.REFRESH_COOKIE:
+                        cookie.update(path=anyrouter.REFRESH_PATH, secure=True, httpOnly=True, sameSite='Strict')
+            await context.add_cookies(restored)
             # For providers with an explicit sign-in endpoint, restore the usual login SPA.
             if self.provider.sign_in_path:
                 await self._goto(self.provider.domain + self.provider.login_path)
@@ -246,7 +252,10 @@ class CheckinEngine:
         try:
             proxy = browser_proxy(credentials.get('proxy'))
             custom_password = provider.custom and row['auth_mode'] == 'password'
-            if custom_password:
+            if provider.checkin_page:
+                session = credentials.get('session') if row['auth_mode'] == 'session' else None
+                cookies, api_user = anyrouter.session_cookies(session), credentials.get('api_user')
+            elif custom_password:
                 cookies, api_user = {}, None
             elif row['auth_mode'] == 'password':
                 login = await login_with_credentials(row['name'], provider, row['provider'], credentials['email'], credentials['password'],
@@ -268,6 +277,8 @@ class CheckinEngine:
             if is_sub2api(provider) and not custom_password:
                 options['auth_token'] = credentials.get('session')
             async with BrowserSession(provider, cookies, **options) as client:
+                if provider.checkin_page:
+                    return await anyrouter.run_profile_checkin(client, credentials, row['auth_mode'])
                 if custom_password:
                     if self.resolve_provider:
                         provider = await self.resolve_provider(client.page, provider)

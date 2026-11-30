@@ -121,7 +121,7 @@ async def test_new_authorization_persists_the_proxy_used_by_its_browser(db, monk
 @pytest.mark.parametrize('auth_mode', ['session', 'password'])
 async def test_balance_and_password_login_share_the_account_proxy(db, monkeypatch, auth_mode):
     import backend.engine as engine
-    i = db.add_account(account(auth_mode=auth_mode, session='fixture', api_user='7', proxy=CUSTOM))
+    i = db.add_account(account(provider='agentrouter', auth_mode=auth_mode, session='fixture', api_user='7', proxy=CUSTOM))
     events = []
     class Session:
         def __init__(self, provider, cookies, **options): events.append(options['proxy'])
@@ -134,7 +134,7 @@ async def test_balance_and_password_login_share_the_account_proxy(db, monkeypatc
     runner = engine.CheckinEngine()
     monkeypatch.setattr(runner, 'user_info', AsyncMock(return_value={'balance': 100, 'used_quota': 0, 'total': 100}))
     result = await runner.run(db.account(i), db.credentials(db.account(i)))
-    assert result['status'] == 'success'
+    assert result['status'] == 'synced'
     assert events == [browser_proxy(CUSTOM)]
     if auth_mode == 'password':
         assert login.call_args.kwargs['proxy'] == browser_proxy(CUSTOM)
