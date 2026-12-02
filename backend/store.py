@@ -112,17 +112,23 @@ class Store:
     def recover_interrupted(self):
         """Mark unfinished work honestly on restart; never claim it completed."""
         with self.lock:
-            interrupted = self.db.execute("SELECT id,account_id FROM runs WHERE status='running'").fetchall()
-            now = utcnow()
-            for run in interrupted:
-                self.db.execute("UPDATE runs SET status='interrupted',finished_at=?,message='程序退出，任务未完成。' WHERE id=?", (iso(now), run['id']))
-                row = self.account(run['account_id'])
-                if row:
-                    hours = row['interval_hours']
-                    self.patch(row['id'], status='interrupted', last_message='上次任务被中断，等待下次调度。',
-                               next_run=iso(now + timedelta(hours=hours)))
-            self.db.commit()
+            interrupted = self.db.execute("SELECT id FROM accounts WHERE status IN ('queued','running') "
+                                          "UNION SELECT account_id FROM runs WHERE status='running'").fetchall()
+            for row in interrupted:
+                self.interrupt_account(row['id'], '程序退出，任务未完成，可重新执行。')
             return len(interrupted)
+
+    def interrupt_account(self, account_id, message):
+        """Release unfinished work, including a queue entry without a run record."""
+        with self.lock:
+            now = utcnow()
+            self.db.execute("UPDATE runs SET status='interrupted',finished_at=?,message=? "
+                            "WHERE account_id IS ? AND status='running'", (iso(now), message, account_id))
+            row = self.account(account_id)
+            if row and row['status'] in ('queued', 'running'):
+                self.patch(account_id, status='interrupted', last_message=message,
+                           next_run=iso(now + timedelta(hours=row['interval_hours'])))
+            self.db.commit()
 
     def settings(self):
         row = self.db.execute('SELECT value FROM settings WHERE key="scheduler"').fetchone()

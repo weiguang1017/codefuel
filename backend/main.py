@@ -3,6 +3,7 @@ import asyncio
 import csv
 import io
 import secrets
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -43,6 +44,9 @@ engine = CheckinEngine(reauthenticate=reauthenticate_checkin, resolve_provider=r
 queued = set()
 active = set()
 jobs = set()
+account_jobs = {}
+CHECKIN_TIMEOUT = 5 * 60
+STOP_WAIT_TIMEOUT = 10
 
 
 class AccountIn(BaseModel):
@@ -203,24 +207,73 @@ def enqueue(account_id, trigger):
         store.patch(account_id, status='queued', last_message='已加入签到队列')
         task = asyncio.create_task(execute(account_id, trigger))
         jobs.add(task)
-        task.add_done_callback(jobs.discard)
+        account_jobs[account_id] = task
+        task.add_done_callback(lambda done: release_job(account_id, done))
         return True
 
 
+def release_job(account_id, task):
+    jobs.discard(task)
+    if account_jobs.get(account_id) is task:
+        account_jobs.pop(account_id)
+        queued.discard(account_id)
+        active.discard(account_id)
+        # A task cancelled before its coroutine starts never enters its finally block.
+        if task.cancelled():
+            store.interrupt_account(account_id, '任务已停止，可重新执行。')
+    if not task.cancelled():
+        task.exception()
+
+
 async def execute(account_id, trigger):
-    queued.discard(account_id)
-    active.add(account_id)
-    row = store.account(account_id)
-    run_id = store.begin_run(row, trigger)
+    run_id = None
+    deadline = None
+    cleanup_deadline = None
+    started = time.monotonic()
     try:
-        result = await engine.run(row, store.credentials(row), bool(row['has_snapshot']))
+        queued.discard(account_id)
+        active.add(account_id)
+        row = store.account(account_id)
+        if not row:
+            return
+        run_id = store.begin_run(row, trigger)
+        deadline = asyncio.timeout(CHECKIN_TIMEOUT)
+        # The first cancellation lets browser cleanup run. A second bounded
+        # cancellation also releases a browser close that has stopped responding.
+        cleanup_deadline = asyncio.get_running_loop().call_later(
+            CHECKIN_TIMEOUT + STOP_WAIT_TIMEOUT, asyncio.current_task().cancel)
+        async with deadline:
+            result = await engine.run(row, store.credentials(row), bool(row['has_snapshot']))
+        # A browser adapter may finish cleanup by swallowing cancellation. Its
+        # late result must not replace a stop or timeout with a successful run.
+        if deadline.expired():
+            raise TimeoutError
+        if asyncio.current_task().cancelling():
+            raise asyncio.CancelledError
         updated_session = result.pop('_session_update', None)
         if updated_session:
             store.patch(account_id, encrypted=store.encrypt_credentials({**store.credentials(row), **updated_session}))
         store.finish_run(run_id, account_id, result, trigger)
+    except asyncio.CancelledError:
+        message = ('签到任务超时，已停止本次执行。签到结果未确认，可重新执行或到官网核对。'
+                   if deadline and deadline.expired() else
+                   '任务已停止，签到结果未确认，可重新执行或到官网核对。')
+        store.interrupt_account(account_id, message)
+        raise
+    except TimeoutError:
+        store.finish_run(run_id, account_id, {
+            'status': 'interrupted', 'message': '签到任务超时，已停止本次执行。签到结果未确认，可重新执行或到官网核对。',
+            'duration_ms': int((time.monotonic() - started) * 1000),
+        }, trigger)
     except Exception:
-        store.finish_run(run_id, account_id, {'status': 'failed', 'message': '任务未完成，请稍后重试。'}, trigger)
+        if run_id is not None:
+            store.finish_run(run_id, account_id, {'status': 'failed', 'message': '任务未完成，请稍后重试。'}, trigger)
+        else:
+            store.interrupt_account(account_id, '任务启动失败，可重新执行。')
     finally:
+        if cleanup_deadline:
+            cleanup_deadline.cancel()
+        queued.discard(account_id)
         active.discard(account_id)
 
 
@@ -456,6 +509,25 @@ async def run_account(account_id: int):
 @app.post('/api/run-all', status_code=202)
 async def run_all():
     return {'queued': sum(enqueue(row['id'], 'manual') for row in store.accounts(enabled_only=True))}
+
+
+@app.post('/api/accounts/{account_id}/stop')
+async def stop_account(account_id: int):
+    if not store.account(account_id):
+        raise HTTPException(404, '账号不存在')
+    task = account_jobs.get(account_id)
+    if task and not task.done():
+        task.cancel()
+        done, _ = await asyncio.wait({task}, timeout=STOP_WAIT_TIMEOUT)
+        if not done:
+            task.cancel()
+            return {'stopped': False, 'message': '正在停止任务并关闭浏览器，请稍候。'}
+    # Also recover persisted queue/running flags left by an older app version.
+    if account_jobs.get(account_id) in (task, None):
+        queued.discard(account_id)
+        active.discard(account_id)
+        store.interrupt_account(account_id, '任务已停止，可重新执行。')
+    return {'stopped': True, 'message': '任务已停止，可重新执行。'}
 
 
 @app.patch('/api/settings')
