@@ -36,6 +36,22 @@ def amount_group(row):
     return f'credits:{row["provider"]}' if row['currency'] == 'credits' else row['currency']
 
 
+def cooldown_message(row):
+    """人工重试前的风控冷却提示；未在冷却期内则返回 None。"""
+    until = row['waf_cooldown_until'] if 'waf_cooldown_until' in row.keys() else None
+    if not until:
+        return None
+    remaining = datetime.fromisoformat(until) - utcnow()
+    if remaining.total_seconds() <= 0:
+        return None
+    minutes = max(1, int(remaining.total_seconds() // 60))
+    hours, mins = divmod(minutes, 60)
+    human = f'{hours} 小时 {mins} 分钟' if hours else f'{mins} 分钟'
+    return (f'该账号此前触发了站点「滑动验证」，仍处于风控冷却期，还需约 {human} 后重试更容易成功；'
+            '如需立即处理，建议为该账号更换一个独立代理后再重试，或前往官网完成人工验证后再试；'
+            '直接重复点击「立即执行」通常只会再次撞上同一限制。')
+
+
 class Store:
     def __init__(self, db_path=None, key_path=None):
         self.db_path = Path(db_path or DATA_DIR / DB_NAME)
@@ -84,6 +100,8 @@ class Store:
         columns = {row['name'] for row in self.db.execute('PRAGMA table_info(accounts)').fetchall()}
         if 'login_via' not in columns:
             self.db.execute('ALTER TABLE accounts ADD COLUMN login_via TEXT')
+        if 'waf_cooldown_until' not in columns:
+            self.db.execute('ALTER TABLE accounts ADD COLUMN waf_cooldown_until TEXT')
         run_columns = {row['name'] for row in self.db.execute('PRAGMA table_info(runs)').fetchall()}
         if 'currency' not in run_columns:
             self.db.execute("ALTER TABLE runs ADD COLUMN currency TEXT NOT NULL DEFAULT 'USD'")
@@ -280,13 +298,16 @@ class Store:
             self.db.commit()
             return cur.lastrowid
 
-    def finish_run(self, run_id, account_id, result, trigger):
+    def finish_run(self, run_id, account_id, result, trigger, cooldown_hours=None):
         with self.lock:
             self.db.execute('UPDATE runs SET status=?,finished_at=?,before_balance=?,after_balance=?,reward=?,message=?,duration_ms=? WHERE id=?',
                 (result['status'], iso(), result.get('before_balance'), result.get('after_balance'), result.get('reward'), result['message'], result.get('duration_ms', 0), run_id))
             hours = self.account(account_id)['interval_hours'] if self.account(account_id) else 6
+            if cooldown_hours:
+                hours = max(hours, cooldown_hours)
             updates = {'status': result['status'], 'last_run': iso(), 'last_message': result['message'],
-                       'next_run': iso(utcnow() + timedelta(hours=hours))}
+                       'next_run': iso(utcnow() + timedelta(hours=hours)),
+                       'waf_cooldown_until': iso(utcnow() + timedelta(hours=cooldown_hours)) if cooldown_hours else None}
             if result.get('after_balance') is not None:
                 updates.update(balance=result['after_balance'], used_quota=result.get('used_quota'),
                                total_quota=result.get('total_quota'), has_snapshot=1)

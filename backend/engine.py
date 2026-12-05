@@ -33,6 +33,27 @@ REQUEST_SPACING = 1.1
 # 命中防护页后，等待站点风控窗口衰减再重试一次；不无限重试。
 WAF_COOLDOWN = 8.0
 WAF_RETRIES = 1
+# 同一 provider 下的多个账号错开发起首个站点请求的最小间隔；避免并发签到导致
+# 短时间内同一出口 IP 命中滑动验证。仅对已知需要加强节流的站点生效。
+PROVIDER_LAUNCH_SPACING = {'agentrouter': 20.0}
+# 命中滑动验证/WAF 防护 Cookie 缺失后，额外拉长下一次执行时间，给风控窗口衰减留出时间。
+WAF_RETRY_COOLDOWN_HOURS = 3
+_provider_launch_locks = {}
+_provider_last_launch = {}
+
+
+async def _throttle_provider_launch(provider_name):
+    """Serialize and space out browser launches per provider across concurrent accounts."""
+    spacing = PROVIDER_LAUNCH_SPACING.get(provider_name)
+    if not spacing:
+        return
+    lock = _provider_launch_locks.setdefault(provider_name, asyncio.Lock())
+    async with lock:
+        last = _provider_last_launch.get(provider_name, 0.0)
+        wait = spacing - (time.monotonic() - last)
+        if wait > 0:
+            await asyncio.sleep(wait)
+        _provider_last_launch[provider_name] = time.monotonic()
 
 
 class WAFCookiesUnavailable(RuntimeError):
@@ -92,6 +113,7 @@ class BrowserSession:
 
     async def __aenter__(self):
         from urllib.parse import urlparse
+        await _throttle_provider_launch(self.provider.name)
         launch_kwargs = {'headless': True}
         direct = self.proxy is not None and self.proxy['server'] == 'direct://'
         if direct:
@@ -99,6 +121,9 @@ class BrowserSession:
         proxy = get_playwright_proxy(use_proxy=self.provider.use_proxy) if self.proxy is None else None
         if proxy:
             launch_kwargs['proxy'] = proxy
+        # 账号未单独配置代理、且站点要求代理但全局 CHECKIN_PROXY_URL 也未设置时，
+        # 多账号会共用本机出口 IP，更容易被风控判定为自动化流量。
+        self.proxy_missing = bool(self.provider.use_proxy and self.proxy is None and proxy is None)
         self.browser = await launch_async(**launch_kwargs)
         try:
             context = await self.browser.new_context(**({'proxy': self.proxy} if self.proxy is not None and not direct else {}))
@@ -314,9 +339,16 @@ class CheckinEngine:
                             result['_session_update'] = {'session': data['access_token'], 'refresh_token': refresh}
                 if before.get('waf'):
                     # 站点对自动化请求升级为滑块验证；重试不会更快通过，只会加深风控。
-                    result.update(status='manual_required', message=(
-                        '站点对本次后台请求弹出了「滑动验证」，未取得账号数据，本次签到未完成。'
-                        '请稍后重试；若反复出现，请检查网络或代理，并在官网完成验证。'))
+                    message = ('站点对本次后台请求弹出了「滑动验证」，未取得账号数据，本次签到未完成。'
+                               '请稍后重试，或为该账号更换一个独立代理后再试；若反复出现，'
+                               '请检查网络或代理，并在官网完成验证。')
+                    if getattr(client, 'proxy_missing', False):
+                        message += ('（检测到该站点建议使用代理，但未配置账号代理或 CHECKIN_PROXY_URL；'
+                                    '多个账号共用同一出口 IP 更容易触发滑动验证，建议为账号配置独立代理。）')
+                    else:
+                        message += '（当前代理出口可能已被该站点标记，建议更换为另一个代理节点。）'
+                    result.update(status='manual_required', message=message,
+                                  _cooldown_hours=WAF_RETRY_COOLDOWN_HOURS)
                     return result
                 if before.get('error'):
                     if (before.get('status') == 401 and row['provider'] == 'agentrouter'
@@ -400,9 +432,9 @@ class CheckinEngine:
         except ProtocolMismatch as exc:
             result.update(status='manual_required', message=str(exc))
         except WAFCookiesUnavailable:
-            result.update(status='manual_required', message=(
+            result.update(status='manual_required', _cooldown_hours=WAF_RETRY_COOLDOWN_HOURS, message=(
                 'AgentRouter 未能取得站点所需的防护 Cookie（acw_tc），本次未发送账号请求。'
-                '请检查代理和网络，或稍后重试。'))
+                '请检查代理和网络，或稍后重试；多账号同时签到时建议为每个账号单独配置代理。'))
         except (httpx.HTTPError, TimeoutError, PlaywrightTimeoutError) as exc:
             result.update(message='网络连接失败或站点页面加载超时，未确认签到结果；请检查网络或代理设置后重试。',
                           _retryable=may_retry and transient_error(exc))

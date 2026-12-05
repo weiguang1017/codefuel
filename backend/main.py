@@ -13,7 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
-from .store import Store, utcnow, iso
+from .store import Store, utcnow, iso, cooldown_message
 from .engine import CheckinEngine, browser_available
 from .login_flow import LoginFlow, LoginConflict, ACTIVE_STATUSES
 from .providers import (PROVIDERS, BROWSER_METHODS, CREDENTIAL_METHODS, provider_catalog,
@@ -253,7 +253,8 @@ async def execute(account_id, trigger):
         updated_session = result.pop('_session_update', None)
         if updated_session:
             store.patch(account_id, encrypted=store.encrypt_credentials({**store.credentials(row), **updated_session}))
-        store.finish_run(run_id, account_id, result, trigger)
+        cooldown_hours = result.pop('_cooldown_hours', None)
+        store.finish_run(run_id, account_id, result, trigger, cooldown_hours=cooldown_hours)
     except asyncio.CancelledError:
         message = ('签到任务超时，已停止本次执行。签到结果未确认，可重新执行或到官网核对。'
                    if deadline and deadline.expired() else
@@ -497,10 +498,14 @@ async def delete_account(account_id: int):
 
 @app.post('/api/accounts/{account_id}/run', status_code=202)
 async def run_account(account_id: int):
-    if not store.account(account_id):
+    row = store.account(account_id)
+    if not row:
         raise HTTPException(404, '账号不存在')
     if login_flow.is_authorizing(account_id):
         raise HTTPException(409, '该账号正在授权，暂不能运行任务')
+    cooldown = cooldown_message(row)
+    if cooldown:
+        raise HTTPException(429, cooldown)
     if not enqueue(account_id, 'manual'):
         return {'queued': False, 'message': '该账号已在队列、运行或授权中'}
     return {'queued': True}
@@ -508,7 +513,10 @@ async def run_account(account_id: int):
 
 @app.post('/api/run-all', status_code=202)
 async def run_all():
-    return {'queued': sum(enqueue(row['id'], 'manual') for row in store.accounts(enabled_only=True))}
+    rows = store.accounts(enabled_only=True)
+    skipped = sum(1 for row in rows if cooldown_message(row))
+    queued_count = sum(enqueue(row['id'], 'manual') for row in rows if not cooldown_message(row))
+    return {'queued': queued_count, 'skipped_cooldown': skipped}
 
 
 @app.post('/api/accounts/{account_id}/stop')
