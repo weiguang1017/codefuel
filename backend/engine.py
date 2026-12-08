@@ -6,6 +6,7 @@ import os
 import sys
 import time
 import math
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 import httpx
@@ -85,6 +86,29 @@ def browser_available():
 
 
 ALREADY_WORDS = ('已经签到', '已签到', '重复签到', 'already checked', 'already signed')
+HUMAN_CHECK_WORDS = ('turnstile', 'captcha', '人机', '真人验证', '验证码')
+
+
+def _safe_site_message(body):
+    """A short, display-safe copy of the site's own failure message, or None.
+
+    Only the plain `message`/`msg` text is used, never other fields; anything that looks
+    like a token, key or cookie value is masked, and the result is capped at 60 chars.
+    """
+    if not isinstance(body, dict):
+        return None
+    text = body.get('message', body.get('msg'))
+    if not isinstance(text, str):
+        return None
+    text = re.sub(r'[\x00-\x1f\x7f]+', ' ', text)
+    text = re.sub(r'[A-Za-z0-9_\-.+/=]{20,}', '***', text)
+    text = ' '.join(text.split())
+    return text[:60] or None
+
+
+def needs_human_check(body):
+    text = _safe_site_message(body) or ''
+    return any(word in text.lower() for word in HUMAN_CHECK_WORDS)
 
 
 def classify_response(status_code, body):
@@ -402,8 +426,16 @@ class CheckinEngine:
                             if not confirmed:
                                 status, message = 'failed', '签到接口未明确确认成功，请检查接口配置。'
                         elif status == 'failed':
-                            # Do not persist arbitrary responses that might echo credentials.
-                            message = '签到未获确认，请检查签到路径、登录状态或站点兼容性。'
+                            # Only a masked, length-capped copy of the site's message is kept.
+                            reason = _safe_site_message(body)
+                            if needs_human_check(body):
+                                status = 'manual_required'
+                                message = ('该站点签到需要人机验证（如 Cloudflare Turnstile），后台无法自动完成；'
+                                           '请在官网钱包页手动签到，或在站点管理中改为「仅同步余额」。'
+                                           + (f'站点提示：「{reason}」' if reason else ''))
+                            else:
+                                message = ('签到未获确认' + (f'，站点提示：「{reason}」' if reason else '')
+                                           + '。请检查签到路径、登录状态或站点兼容性。')
                         if is_sub2api(provider) and isinstance(body, dict):
                             reason = body.get('reason') or body.get('code')
                             if reason == 'CHECK_IN_ALREADY_DONE':

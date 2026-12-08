@@ -23,6 +23,7 @@ from .paths import APP_NAME, APP_VERSION, resource_root
 from .proxy import ProxyConfig, normalize_proxy
 from .protocols import resolve_custom_protocol
 from .site_probe import probe_site
+from . import assisted_checkin
 from . import updater
 
 ROOT = resource_root()
@@ -430,6 +431,23 @@ async def close_login_batch(batch_id: str):
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', batch_id):
         raise HTTPException(404, '批次标识格式无效')
     return {'ok': await login_flow.close_native_batch(batch_id)}
+
+
+@app.post('/api/accounts/{account_id}/assisted-checkin', status_code=202)
+async def start_assisted_checkin(account_id: int):
+    """Open the site's wallet page for a human-completed check-in; poll it like a login."""
+    try:
+        with store.lock:
+            if account_id in queued or account_id in active:
+                raise LoginConflict('账号正在排队或签到，请稍后再试。')
+            session = assisted_checkin.start(login_flow, account_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error))
+    except LoginConflict as error:
+        raise HTTPException(409, str(error))
+    except ValueError as error:
+        raise HTTPException(400, str(error))
+    return {'id': session.id, 'status': session.status}
 
 
 @app.get('/api/health')

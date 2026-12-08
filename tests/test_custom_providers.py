@@ -176,6 +176,7 @@ async def test_custom_browser_login_persists_correct_unit(local):
 @pytest.mark.parametrize('template,status,body,expected', [
     ('newapi', 200, {'success': True}, 'success'),
     ('newapi', 200, {'success': False, 'message': '今日已签到'}, 'already_checked'),
+    ('newapi', 200, {'success': False, 'message': 'Turnstile token 为空'}, 'manual_required'),
     ('newapi', 200, {'success': False, 'code': 0}, 'failed'),
     ('newapi', 200, {'code': 0}, 'failed'),
     ('newapi', 200, '<html>success</html>', 'failed'),
@@ -217,6 +218,15 @@ async def test_custom_checkin_modes(local, monkeypatch, template, status, body, 
     if expected == 'success':
         assert result['reward'] == 3
         assert '¥3.00' in result['message']
+
+
+def test_site_failure_reason_is_short_and_masked():
+    from backend.engine import _safe_site_message, needs_human_check
+    masked = _safe_site_message({'message': '失败 token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI3In0.sig ' + '很长' * 60})
+    assert 'eyJ' not in masked and '***' in masked and len(masked) <= 60
+    assert _safe_site_message({'data': {'token': 'x'}}) is None and _safe_site_message('<html>') is None
+    assert needs_human_check({'message': 'Turnstile 校验失败，请刷新重试！'})
+    assert not needs_human_check({'message': '签到功能未开启'})
 
 
 def test_currency_and_per_site_credits_are_not_summed(local):

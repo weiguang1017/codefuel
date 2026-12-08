@@ -49,7 +49,7 @@ function schedule(){const s=state.data.settings,n=nextRun();return `<section cla
 function statusBadge(status){return `<span class="status-badge ${esc(status)}">${labels[status]||esc(status)}</span>`;}
 function accountRows(accounts){
   if(!accounts.length)return `<tr><td colspan="7" class="empty-row"><div class="empty-state"><div class="empty-illustration">${icon('users')}</div><b>${state.query||state.filter!=='all'?'没有匹配的账号':'从这里，开始自动化每日签到'}</b><p>${state.query||state.filter!=='all'?'试试其他关键词或平台筛选':'账号凭据加密保存，仅用于本机签到'}</p>${state.query||state.filter!=='all'?'':`<button class="button primary small" data-action="add">${icon('plus')}添加第一个账号</button>`}</div></td></tr>`;
-  return accounts.map(a=>`<tr><td><div class="account-name"><span class="provider-badge ${a.provider==='anyrouter'?'any':a.provider==='agentrouter'?'agent':'custom'}">${esc((allProviders().find(p=>p.id===a.provider)?.name||a.provider).slice(0,1))}</span><div>${esc(a.name)}<small>${providerName(a.provider)}</small></div></div></td><td>${a.status==='manual_required'?`<button class="status-badge manual_required status-link" data-action="account-log" data-id="${a.id}" title="点击查看原因与处理指引">${labels.manual_required}</button>`:statusBadge(a.status)}</td><td class="balance">${money(a.balance,a.currency)}</td><td>${timeLabel(a.last_run)}</td><td class="hide-medium">${a.enabled?timeLabel(a.next_run):'已停用自动签到'}</td><td class="hide-medium">${authLabel(a)}</td><td><div class="row-actions"><button class="icon-button" data-action="${['running','queued'].includes(a.status)?'stop-run':'run'}" data-id="${a.id}" title="${['running','queued'].includes(a.status)?'停止任务':a.status==='interrupted'||a.status==='failed'?'重新执行':'立即签到'}" aria-label="${['running','queued'].includes(a.status)?'停止任务':a.status==='interrupted'||a.status==='failed'?'重新执行':'立即签到'}">${icon(['running','queued'].includes(a.status)?'stop':'play')}</button>${a.auth_mode==='session'?`<button class="icon-button" data-action="relogin" data-id="${a.id}" title="重新授权登录">${icon('refresh')}</button>`:''}${isOAuth(a.login_via)?`<button class="icon-button" data-action="connect-platform" data-id="${a.id}" title="连接其他平台" aria-label="连接其他平台">${icon('plus')}</button>`:''}<button class="icon-button" data-action="edit" data-id="${a.id}" title="编辑账号">${icon('settings')}</button></div></td></tr>`).join('');
+  return accounts.map(a=>`<tr><td><div class="account-name"><span class="provider-badge ${a.provider==='anyrouter'?'any':a.provider==='agentrouter'?'agent':'custom'}">${esc((allProviders().find(p=>p.id===a.provider)?.name||a.provider).slice(0,1))}</span><div>${esc(a.name)}<small>${providerName(a.provider)}</small></div></div></td><td>${a.status==='manual_required'?`<button class="status-badge manual_required status-link" data-action="account-log" data-id="${a.id}" title="点击查看原因与处理指引">${labels.manual_required}</button>`:statusBadge(a.status)}</td><td class="balance">${money(a.balance,a.currency)}</td><td>${timeLabel(a.last_run)}</td><td class="hide-medium">${a.enabled?timeLabel(a.next_run):'已停用自动签到'}</td><td class="hide-medium">${authLabel(a)}</td><td><div class="row-actions"><button class="icon-button" data-action="${['running','queued'].includes(a.status)?'stop-run':'run'}" data-id="${a.id}" title="${['running','queued'].includes(a.status)?'停止任务':a.status==='interrupted'||a.status==='failed'?'重新执行':'立即签到'}" aria-label="${['running','queued'].includes(a.status)?'停止任务':a.status==='interrupted'||a.status==='failed'?'重新执行':'立即签到'}">${icon(['running','queued'].includes(a.status)?'stop':'play')}</button>${a.auth_mode==='session'?`<button class="icon-button" data-action="relogin" data-id="${a.id}" title="重新授权登录">${icon('refresh')}</button>`:''}${assistedEligible(a)?`<button class="icon-button" data-action="assisted-checkin" data-id="${a.id}" title="打开钱包页手动签到" aria-label="打开钱包页手动签到">${icon('check')}</button>`:''}${isOAuth(a.login_via)?`<button class="icon-button" data-action="connect-platform" data-id="${a.id}" title="连接其他平台" aria-label="连接其他平台">${icon('plus')}</button>`:''}<button class="icon-button" data-action="edit" data-id="${a.id}" title="编辑账号">${icon('settings')}</button></div></td></tr>`).join('');
 }
 function accountsPanel(overview=false){
   let accounts=state.data.accounts;
@@ -81,12 +81,40 @@ function showRunDetail(r){modal(`<div class="modal-head"><div><h2>${esc(r.accoun
 function showAccountStatus(account){
   const run=state.data.runs.find(r=>r.account_id===account.id);
   if(run){showRunDetail(run);return;}
-  modal(`<div class="modal-head"><div><h2>${esc(account.name)}</h2><p>${providerName(account.provider)} · ${labels[account.status]||esc(account.status)}</p></div><button class="icon-button" data-action="close">${icon('x')}</button></div><div class="log-detail">${esc(account.last_message||'暂无更多运行信息，可尝试立即签到。')}</div><div class="modal-actions">${account.auth_mode==='session'?`<button class="button secondary" data-action="relogin" data-id="${account.id}">重新授权登录</button>`:''}<button class="button primary" data-action="close">知道了</button></div>`);
+  modal(`<div class="modal-head"><div><h2>${esc(account.name)}</h2><p>${providerName(account.provider)} · ${labels[account.status]||esc(account.status)}</p></div><button class="icon-button" data-action="close">${icon('x')}</button></div><div class="log-detail">${esc(account.last_message||'暂无更多运行信息，可尝试立即签到。')}</div><div class="modal-actions">${account.auth_mode==='session'?`<button class="button secondary" data-action="relogin" data-id="${account.id}">重新授权登录</button>`:''}${assistedEligible(account)?`<button class="button secondary" data-action="assisted-checkin" data-id="${account.id}">打开钱包页手动签到</button>`:''}<button class="button primary" data-action="close">知道了</button></div>`);
 }
 function stopLoginPoll(){clearTimeout(loginPoll);loginPoll=null;}
+// Human-completed check-in for sites that require a human verification (e.g. Turnstile).
+const assistedEligible = a => !!a && a.auth_mode==='session' && !!allProviders().find(p=>p.id===a.provider)?.custom;
+async function startAssisted(accountId){
+  const res=await api(`/api/accounts/${accountId}/assisted-checkin`,{method:'POST',body:{}});
+  state.assisted={id:res.id,status:res.status,message:'正在打开站点钱包页…',canResume:false,done:false};
+  renderAssisted();void pollAssisted(res.id);
+}
+function renderAssisted(){
+  const s=state.assisted;if(!s)return;
+  modal(`<div class="modal-head"><div><h2>手动协助签到</h2><p>验证与签到由你在浏览器中完成，程序只核对余额并记录结果。</p></div><button class="icon-button" data-action="close" aria-label="关闭">${icon('x')}</button></div>
+    <div class="log-detail" aria-live="polite">${esc(s.message)}</div>
+    ${s.done?'':`<div class="notice">${icon('info')}程序不会点击签到按钮或处理人机验证；关闭此窗口会取消本次核对，不影响你在站点上的操作。</div>`}
+    <div class="modal-actions">${s.done?'<button class="button primary" data-action="close">完成</button>':`<button class="button secondary" data-action="assisted-cancel">取消</button>${s.canResume?'<button class="button primary" data-action="assisted-resume">我已签到，核对结果</button>':''}`}</div>`);
+}
+async function pollAssisted(id){
+  const s=state.assisted;if(!s||s.id!==id||s.done)return;
+  try{
+    const r=await api(`/api/login/${encodeURIComponent(id)}`);
+    if(state.assisted!==s)return;
+    s.message=r.message||s.message;s.canResume=!!r.verification_paused;
+    s.done=!['starting','waiting','verifying'].includes(r.status);
+    renderAssisted();
+    if(s.done){await refresh(true);return;}
+  }catch(error){if(state.assisted!==s)return;s.message=`查询失败：${error.message}，正在重试…`;renderAssisted();}
+  loginPoll=setTimeout(()=>pollAssisted(id),1000);
+}
 function closeModal(){
   if(typeof cancelSiteProbe==='function')cancelSiteProbe($('#provider-form'));
   stopLoginPoll();
+  const assisted=state.assisted;state.assisted=null;
+  if(assisted&&!assisted.done)void api(`/api/login/${encodeURIComponent(assisted.id)}/cancel`,{method:'POST',body:{}}).then(()=>refresh(true)).catch(()=>{});
   const queue=state.loginQueue;
   if(queue){
     queue.stopped=true;
@@ -455,6 +483,9 @@ document.addEventListener('click',async e=>{const btn=e.target.closest('button')
  else if(btn.dataset.method){state.loginMethod=btn.dataset.method;state.reauth=isBrowser(btn.dataset.method);syncMethod();}
  else if(btn.dataset.action==='select-all-platforms'){state.selectedProviders=eligibleProviders().map(p=>p.id);platformPicker();}
  else if(btn.dataset.action==='cancel-login')closeModal();
+ else if(btn.dataset.action==='assisted-checkin'){btn.disabled=true;await startAssisted(Number(btn.dataset.id));}
+ else if(btn.dataset.action==='assisted-cancel')closeModal();
+ else if(btn.dataset.action==='assisted-resume'){const s=state.assisted;if(s&&!s.done&&s.canResume){s.canResume=false;s.message='正在核对本站身份与签到后余额…';renderAssisted();await api(`/api/login/${encodeURIComponent(s.id)}/resume`,{method:'POST',body:{}});}}
  else if(btn.dataset.action==='retry-login'){const q=state.loginQueue;if(queueActive(q)&&q.items[q.index].status==='error')void startQueueItem(q);}
  else if(btn.dataset.action==='skip-login'){const q=state.loginQueue;if(queueActive(q)&&q.items[q.index].status==='error'){q.items[q.index].status='skipped';advanceQueue(q);}}
  else if(btn.dataset.action==='resume-login'){const q=state.loginQueue;if(queueActive(q)&&q.session){await api(`/api/login/${encodeURIComponent(q.session)}/resume`,{method:'POST',body:{}});q.items[q.index].status='waiting';q.items[q.index].message='正在重新校验目标平台身份…';renderLoginQueue(q);}}
