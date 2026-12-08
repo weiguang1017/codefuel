@@ -167,6 +167,13 @@ async function probeSite(form,force=false){
     try{
       const reply=await api('/api/providers/probe',{method:'POST',body:{domain},signal:controller.signal});
       if(!current())return null;
+      if(reply.canonical_domain&&reply.canonical_domain!==domain){
+        probe.result=reply;
+        output.dataset.state='unknown';
+        output.textContent=`该网址最终会跳转到 ${reply.canonical_domain}，与你填写的地址不一致；请把上方网址改为这个地址后重新检测，否则登录状态可能无法被正确识别。`;
+        $('#site-apply-probe',form).hidden=true;
+        return reply;
+      }
       probe.result=reply;
       if(!form.dataset.id&&!probe.manual&&applySiteProbe(form,reply))return reply;
       output.dataset.state=reply.recognized?'suggestion':'unknown';

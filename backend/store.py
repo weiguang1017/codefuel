@@ -186,7 +186,7 @@ class Store:
         return self.db.execute('SELECT * FROM accounts WHERE id=?', (account_id,)).fetchone()
 
     def add_account(self, data):
-        encrypted = self.encrypt_credentials({k: data[k] for k in ('email', 'password', 'session', 'api_user', 'refresh_token', 'oauth_cookies', 'site_cookies', 'oauth_user_agent', 'proxy') if data.get(k)})
+        encrypted = self.encrypt_credentials({k: data[k] for k in ('email', 'password', 'session', 'api_user', 'refresh_token', 'oauth_cookies', 'site_cookies', 'oauth_user_agent', 'proxy', 'linuxdo_identity_cookies', 'auth_scheme', 'token_expires_at') if data.get(k)})
         now = utcnow()
         with self.lock:
             cur = self.db.execute('INSERT INTO accounts (name,provider,auth_mode,encrypted,enabled,interval_hours,next_run,created_at,login_via) VALUES(?,?,?,?,?,?,?,?,?)',
@@ -195,9 +195,27 @@ class Store:
             self.db.commit()
             return cur.lastrowid
 
+    def find_account(self, provider, api_user):
+        """Id of an existing browser-authorized account for this exact site identity, if any.
+
+        Identity = provider + the user id the site itself returned. Names are not used:
+        two different people may share a display name, one person may rename an account.
+        """
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM accounts WHERE provider=? AND auth_mode='session' ORDER BY id",
+                                   (provider,)).fetchall()
+            for row in rows:
+                try:
+                    saved = self.credentials(row)
+                except RuntimeError:
+                    continue
+                if saved.get('api_user') is not None and str(saved['api_user']) == str(api_user):
+                    return row['id']
+        return None
+
     def apply_login(self, account_id, session, api_user, login_via, balance=None, used_quota=None, *, provider,
                     name=None, interval_hours=None, oauth_cookies=None, site_cookies=None, oauth_user_agent=None, proxy=None, refresh_token=None,
-                    checked_in=None):
+                    checked_in=None, linuxdo_identity_cookies=None, auth_scheme=None, token_expires_at=None):
         """保存前再次核对平台、运行状态和已有站点身份。"""
         with self.lock:
             row = self.account(account_id)
@@ -218,6 +236,11 @@ class Store:
                                                               **({'site_cookies': site_cookies} if site_cookies else {}),
                                                               **({'refresh_token': refresh_token} if refresh_token else {}),
                                                               **({'oauth_user_agent': oauth_user_agent} if oauth_user_agent else {}),
+                                                              **({'auth_scheme': auth_scheme} if auth_scheme else {}),
+                                                              **({'token_expires_at': token_expires_at} if token_expires_at else {}),
+                                                              **({'linuxdo_identity_cookies': linuxdo_identity_cookies} if linuxdo_identity_cookies else
+                                                                 ({'linuxdo_identity_cookies': previous_credentials['linuxdo_identity_cookies']}
+                                                                  if previous_credentials.get('linuxdo_identity_cookies') else {})),
                                                               'oauth_cookies': oauth_cookies or []}),
                        'login_via': login_via, 'status': 'idle', 'last_message': '登录状态已更新'}
             if name:

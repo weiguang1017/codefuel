@@ -262,6 +262,7 @@ class LoginSession:
         self.linuxdo_callback_seen = False
         self.linuxdo_home_since = None
         self.linuxdo_continue_count = 0
+        self.batch_id = None
 
 
 class LoginFlow:
@@ -273,13 +274,15 @@ class LoginFlow:
         self.active_id = None
         self.window_lock = asyncio.Lock()
         self.browser_sessions = {}
+        self.native_batches = {}
         self.background_tasks = set()
 
     def is_authorizing(self, account_id):
         return any(s.account_id == account_id and s.status in ACTIVE_STATUSES
                    for s in self.sessions.values())
 
-    def start(self, provider, method, name, account_id=None, interval_hours=6, *, proxy=None):
+    def start(self, provider, method, name, account_id=None, interval_hours=6, *, proxy=None, batch_id=None,
+              identity_account_id=None):
         if provider not in PROVIDERS:
             raise ValueError('未支持的平台')
         if method not in BROWSER_METHODS or not supports(provider, method):
@@ -306,6 +309,21 @@ class LoginFlow:
                 raise LoginConflict('已有登录窗口正在等待完成，请先完成或取消它。')
             session = LoginSession(provider, method, name, account_id, interval_hours)
             session.account_proxy = normalize_proxy(proxy, previous_proxy)
+            # Only the interactive LinuxDO native flow can share one authorized
+            # browser across providers; every other method ignores batch_id.
+            session.batch_id = batch_id if (batch_id and method == 'linuxdo') else None
+            # "Connect another platform" from an existing account: start this login already
+            # signed in to LinuxDO with that account's saved LinuxDO cookies (linux.do only).
+            session.identity_cookies = []
+            session.identity_seeded = False
+            if method == 'linuxdo' and identity_account_id is not None:
+                source = self.store.account(identity_account_id)
+                if source:
+                    try:
+                        saved = self.store.credentials(source)
+                    except RuntimeError:
+                        saved = {}
+                    session.seed_cookies = self._oauth_cookies(saved.get('linuxdo_identity_cookies') or [], 'linuxdo')
             self.sessions[session.id] = session
             self.active_id = session.id
             self._prune()
@@ -321,7 +339,10 @@ class LoginFlow:
                 'account_id': session.account, 'elapsed': int(time.time() - session.created),
                 'stage': session.stage, 'verification_paused': session.verification_paused,
                 'verification_auto': session.verification_auto,
-                'oauth_continue_available': session.oauth_continue_available}
+                'oauth_continue_available': session.oauth_continue_available,
+                'batch_id': session.batch_id,
+                'batch_reused': getattr(session, 'batch_reused', False),
+                'identity_seeded': getattr(session, 'identity_seeded', False)}
 
     def continue_oauth(self, session_id):
         session = self.sessions.get(session_id)
@@ -365,6 +386,22 @@ class LoginFlow:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         await self.discard_browser_sessions()
+        for batch_id in list(self.native_batches):
+            await self.close_native_batch(batch_id)
+
+    async def close_native_batch(self, batch_id):
+        """Tear down a shared native-Chrome authorization batch. Safe to call once
+        the queue that owns it finishes, is cancelled, or the app shuts down; a
+        session still mid-flight on this batch will simply fail its next native
+        Chrome access, matching how a manually-closed login window behaves today."""
+        native = self.native_batches.pop(batch_id, None)
+        if native is None:
+            return False
+        try:
+            await native.__aexit__(None, None, None)
+        except Exception:
+            pass
+        return True
 
     async def discard_browser_sessions(self, account_id=None):
         for key in list(self.browser_sessions):
@@ -450,7 +487,12 @@ class LoginFlow:
     async def _run(self, session):
         async with self.window_lock:
             anyrouter_reauth = session.provider == 'anyrouter' and session.account_id is not None
-            if anyrouter_reauth or (session.method == 'linuxdo' and (session.provider == 'agentrouter' or PROVIDERS[session.provider].custom)):
+            # A multi-platform LinuxDO batch must run every platform, AnyRouter included, in
+            # the one shared native Chrome; otherwise the LinuxDO login is lost between them.
+            batched = getattr(session, 'batch_id', None) is not None
+            # Preloading a saved LinuxDO login needs the native Chrome too, for every provider.
+            seeded = session.method == 'linuxdo' and bool(getattr(session, 'seed_cookies', None))
+            if anyrouter_reauth or batched or seeded or (session.method == 'linuxdo' and (session.provider == 'agentrouter' or PROVIDERS[session.provider].custom)):
                 from .native_login import run_native_login
                 await run_native_login(self, session)
             else:
@@ -977,6 +1019,14 @@ class LoginFlow:
                     return
             if session.provider == 'agentrouter' and session.method in OAUTH_LABELS:
                 session.oauth_cookies = self._oauth_cookies(await context.cookies(), session.method)
+            if session.method == 'linuxdo':
+                # Kept separately from oauth_cookies (which drives background re-login) so that
+                # "connect another platform" from this account can start already signed in to
+                # LinuxDO. Only linux.do-scoped cookies pass _oauth_cookies; never site cookies.
+                try:
+                    session.identity_cookies = self._oauth_cookies(await context.cookies(), 'linuxdo')
+                except Exception:
+                    session.identity_cookies = []
             session.site_cookies = site_cookies(await context.cookies([provider.domain]), provider)
             if is_sub2api(provider):
                 for target_page in reversed(context.pages):
@@ -1264,16 +1314,28 @@ class LoginFlow:
             quota = snapshot['balance'] if snapshot else None
             used = snapshot['used_quota'] if snapshot else None
             login_via = session.method if session.method in OAUTH_LABELS else 'manual'
-            if session.account_id is not None:
+            target_id = session.account_id
+            merged = False
+            if target_id is None:
+                # The same site identity (provider + the site's own user id) may already be
+                # saved, e.g. "connect another platform" picked a platform this person had
+                # already connected. Update that account instead of creating a twin row.
+                target_id = self.store.find_account(session.provider, profile['id'])
+                merged = target_id is not None
+            if target_id is not None:
                 try:
-                    updated = self.store.apply_login(session.account_id, session_cookie, profile['id'], login_via,
+                    updated = self.store.apply_login(target_id, session_cookie, profile['id'], login_via,
                                                      quota, used, provider=session.provider,
-                                                     name=session.name, interval_hours=session.interval_hours,
+                                                     name=None if merged else session.name,
+                                                     interval_hours=None if merged else session.interval_hours,
                                                      site_cookies=getattr(session, 'site_cookies', []),
                                                      oauth_cookies=getattr(session, 'oauth_cookies', []),
                                                      oauth_user_agent=getattr(session, 'oauth_user_agent', None),
                                                      proxy=getattr(session, 'account_proxy', None),
                                                      checked_in=profile.get('checked_in'),
+                                                     linuxdo_identity_cookies=getattr(session, 'identity_cookies', None) or None,
+                                                     auth_scheme=getattr(session, 'auth_scheme', None),
+                                                     token_expires_at=getattr(session, 'token_expires_at', None),
                                                      **({'refresh_token': getattr(session, 'refresh_token', None)} if is_sub2api(PROVIDERS[session.provider]) else {}))
                 except ValueError as error:
                     session.status, session.message = 'failed', str(error)
@@ -1281,8 +1343,8 @@ class LoginFlow:
                 if not updated:
                     session.status, session.message = 'failed', '账号已不存在，登录状态未保存。'
                     return
-                session.account = session.account_id
-                name = self.store.account(session.account_id)['name']
+                session.account = target_id
+                name = self.store.account(target_id)['name']
             else:
                 session.account = self.store.add_account({
                     'name': name[:40], 'provider': session.provider, 'auth_mode': 'session',
@@ -1293,11 +1355,16 @@ class LoginFlow:
                     'oauth_user_agent': getattr(session, 'oauth_user_agent', None),
                     'proxy': getattr(session, 'account_proxy', None),
                     'site_cookies': getattr(session, 'site_cookies', []),
+                    'linuxdo_identity_cookies': getattr(session, 'identity_cookies', []),
+                    'auth_scheme': getattr(session, 'auth_scheme', None),
+                    'token_expires_at': getattr(session, 'token_expires_at', None),
                 })
                 known_balance = quota is not None and (used is not None or is_sub2api(PROVIDERS[session.provider]))
                 self.store.patch(session.account, balance=quota, used_quota=used, has_snapshot=int(known_balance),
                                  total_quota=round(quota + used, 2) if quota is not None and used is not None else None,
                                  last_message='已通过浏览器授权关联账号')
-            session.status, session.message = 'success', f'已保存「{name}」的登录状态。'
+            session.status, session.message = 'success', (
+                f'该平台已有同一身份的账号「{name}」，已更新它的登录状态，未重复创建。' if merged
+                else f'已保存「{name}」的登录状态。')
             if snapshot is None:
                 session.message += ' 余额暂未取得，保留原余额或显示未知，后续签到时再同步。'

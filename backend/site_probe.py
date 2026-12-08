@@ -14,7 +14,7 @@ _browser_slots = asyncio.Semaphore(1)
 UNKNOWN = {'recognized': False, 'message': '未能自动识别网站，请手动选择签到模式；也可以稍后重新检测。'}
 
 
-def classify_config(domain, path, body, *, legacy_hint=False):
+def classify_config(domain, path, body, *, legacy_hint=False, server_address_out=None):
     if not isinstance(body, dict) or not isinstance(body.get('data'), dict):
         return None
     config = body['data']
@@ -31,6 +31,11 @@ def classify_config(domain, path, body, *, legacy_hint=False):
         template = 'balance' if enabled is False else 'sub2api'
     else:
         return None
+    if server_address_out is not None:
+        # New API (and most forks) advertise their own canonical backend host here.
+        # A mirror/branded front-end domain can legitimately differ from it — surface
+        # it so the caller can tell the user, never silently switch the saved domain.
+        server_address_out.append(config.get('server_address'))
     internal = 'sub2api_balance' if template == 'balance' and protocol == 'sub2api' else template
     defaults = CustomProviderIn(name='探测', domain=domain, template=internal).model_dump()
     quota = config.get('quota_per_unit')
@@ -63,6 +68,28 @@ async def _read_public(client, domain, path):
                     return None
         return json.loads(raw)
     except (httpx.HTTPError, ValueError, UnicodeError):
+        return None
+
+
+async def _detect_canonical_domain(domain):
+    """A site's root/marketing domain may permanently redirect to its real app
+    host (a common rebrand pattern). Follow only a plain, cookie-less GET
+    redirect chain and surface the final HTTPS host so the caller can probe
+    (and the user can correct a mismatched saved domain) against it — this
+    never writes anything and never follows a redirect that lands off HTTPS.
+    """
+    try:
+        async with asyncio.timeout(6), httpx.AsyncClient(
+                timeout=5, follow_redirects=True, max_redirects=5, trust_env=False) as client:
+            response = await client.get(domain + '/')
+        final = urlsplit(str(response.url))
+        original = urlsplit(domain)
+        if final.scheme != 'https' or not final.hostname or final.hostname == original.hostname:
+            return None
+        canonical = f'https://{final.hostname}' + (f':{final.port}' if final.port and final.port != 443 else '')
+        CustomProviderIn.validate_domain(canonical)  # reject anything that wouldn't itself save as a valid site domain
+        return canonical
+    except Exception:
         return None
 
 
@@ -140,20 +167,47 @@ async def _browser_config(domain):
                 pass
 
 
+def _server_address_mismatch(domain, candidates):
+    """candidates holds whatever classify_config saw in server_address across every
+    probed path, including None for a path that didn't match this protocol. Only a
+    single, syntactically valid https URL with a different host counts — anything
+    ambiguous or malformed is ignored rather than guessed at."""
+    hosts = {urlsplit(value).hostname for value in candidates
+             if isinstance(value, str) and value.strip()}
+    if len(hosts) != 1:
+        return None
+    value = next(value for value in candidates if isinstance(value, str) and value.strip())
+    try:
+        validated = CustomProviderIn.validate_domain(value)
+    except Exception:
+        return None
+    if urlsplit(validated).hostname == urlsplit(domain).hostname:
+        return None
+    return validated
+
+
 async def probe_site(domain):
+    canonical = await _detect_canonical_domain(domain)
+    probe_domain = canonical or domain
     direct = []
+    server_addresses = []
     try:
         async with asyncio.timeout(8), httpx.AsyncClient(timeout=6, follow_redirects=False, trust_env=False) as client:
-            bodies = await asyncio.gather(*(_read_public(client, domain, path) for path in PUBLIC_PATHS))
-            direct = [classify_config(domain, path, body) for path, body in zip(PUBLIC_PATHS, bodies)]
+            bodies = await asyncio.gather(*(_read_public(client, probe_domain, path) for path in PUBLIC_PATHS))
+            direct = [classify_config(probe_domain, path, body, server_address_out=server_addresses)
+                      for path, body in zip(PUBLIC_PATHS, bodies)]
     except (httpx.HTTPError, TimeoutError):
         pass
     result = choose_result(direct)
+    # A declared server_address takes priority: it is the site's own authoritative
+    # statement, over a guess from following HTTP redirects.
+    canonical = _server_address_mismatch(probe_domain, server_addresses) or canonical
+    annotate = (lambda r: {**r, 'canonical_domain': canonical}) if canonical else (lambda r: r)
     if result and (not result['recognized'] or result['protocol'] == 'sub2api'
                    or result['checkin_enabled'] is not None or result['template'] == 'sign_in'):
-        return result
+        return annotate(result)
     if browser_available():
-        browser_result = choose_result(await _browser_config(domain))
+        browser_result = choose_result(await _browser_config(probe_domain))
         if browser_result:
-            return browser_result
-    return result or dict(UNKNOWN)
+            return annotate(browser_result)
+    return annotate(result or dict(UNKNOWN))

@@ -91,6 +91,7 @@ function closeModal(){
   if(queue){
     queue.stopped=true;
     if(queue.session)void cancelLoginSession(queue,queue.session);
+    closeLoginBatch(queue);
   }
   state.loginSession=null;
   $('#modal').close();
@@ -110,7 +111,7 @@ function accountModal(account=null,connecting=null,targetProvider=null){
   state.reauth=false;
   state.loginMethod=account?accountMethod(account):connecting?connecting.login_via:providers().find(p=>p.id===targetProvider)?.custom?'manual':'github';
   state.selectedProviders=targetProvider?[targetProvider]:[];
-  modal(`<div class="modal-head"><div><h2>${account?'编辑账号':connecting?'连接其他平台':'添加账号'}</h2><p>${account?'平台不可修改；连接其他平台需要独立授权。':connecting?`沿用「${esc(connecting.name)}」的身份方式，不复制原平台 Cookie。`:'先选择登录方式，再选择要独立连接的平台。'}</p></div><button class="icon-button" data-action="close" aria-label="关闭">${icon('x')}</button></div>
+  modal(`<div class="modal-head"><div><h2>${account?'编辑账号':connecting?'连接其他平台':'添加账号'}</h2><p>${account?'平台不可修改；连接其他平台需要独立授权。':connecting?`沿用「${esc(connecting.name)}」的身份方式，不复制原平台 Cookie${connecting.login_via==='linuxdo'?'；如已保存其 LinuxDO 登录，将直接带入，无需重新登录 LinuxDO':''}。`:'先选择登录方式，再选择要独立连接的平台。'}</p></div><button class="icon-button" data-action="close" aria-label="关闭">${icon('x')}</button></div>
   <form id="account-form" novalidate>
     <div class="form-errors-summary" role="alert" hidden></div>
     <div class="field"><label>账号备注</label><input name="name" required maxlength="40" value="${esc((account||connecting)?.name||'')}" placeholder="例如：我的主账号"></div>
@@ -338,7 +339,7 @@ async function saveAccount(form){
     const selected=editing?[editing.provider]:state.selectedProviders;
     if(!selected.length)throw new Error('请至少选择一个平台');
     if(isBrowser(method)&&(!editing||state.reauth)){
-      return launchLogin({method,interval_hours:Number(data.interval_hours),name,account_id:editing?.id||null,proxy:proxyPayload(form)},selected);
+      return launchLogin({method,interval_hours:Number(data.interval_hours),name,account_id:editing?.id||null,proxy:proxyPayload(form),...(state.connecting&&method==='linuxdo'?{identity_account_id:state.connecting.id}:{})},selected);
     }
     const mode=method==='password'?'password':'session';
     const body={name,provider:editing?.provider||selected[0],auth_mode:mode,interval_hours:Number(data.interval_hours),enabled:editing?editing.enabled:true};
@@ -350,21 +351,32 @@ async function saveAccount(form){
   }finally{state.busy=false;updateAccountSubmit();}
 }
 function queueActive(queue){return !!queue&&state.loginQueue===queue&&!queue.stopped&&!queue.done;}
+function closeLoginBatch(queue){
+  if(!queue?.batchId||queue.batchClosed)return;
+  queue.batchClosed=true;
+  void api(`/api/login/batch/${encodeURIComponent(queue.batchId)}/close`,{method:'POST',body:{}}).catch(()=>{});
+}
 function launchLogin(options,selected=[options.provider]){
   if(state.loginQueue&&!state.loginQueue.stopped&&!state.loginQueue.done)return;
-  const queue={options,items:selected.map(provider=>({provider,status:'pending',message:'等待授权'})),index:0,session:null,stopped:false,done:false,starting:false,polling:false,cancelling:false};
+  const batchId=options.method==='linuxdo'&&selected.length>1?(crypto.randomUUID?crypto.randomUUID().replace(/-/g,''):`b${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`):null;
+  const queue={options,batchId,batchClosed:false,items:selected.map(provider=>({provider,status:'pending',message:'等待授权'})),index:0,session:null,stopped:false,done:false,starting:false,polling:false,cancelling:false};
   state.loginQueue=queue;
   void startQueueItem(queue);
 }
 function renderLoginQueue(queue){
   if(state.loginQueue!==queue||queue.stopped)return;
   const item=queue.items[queue.index];
-  const statuses={oauth_home:'等待继续授权',oauth_returning:'正在返回原站点',pending:'等待',starting:'正在发起',waiting:'等待授权',native:'等待 Chrome 登录',detecting:'等待验证 · 自动检测',blocked:'等待人工处理',success:'已保存',error:'未完成',network:'连接中断',unknown:'结果待确认',skipped:'已跳过'};
   const finished=queue.items.filter(i=>i.status==='success').length;
   modal(`<div class="modal-head"><div><h2>${queue.done?'授权结果':`${methodName(queue.options.method)} · 逐平台授权`}</h2><p>${queue.done?`${finished} / ${queue.items.length} 个平台已独立保存`:`当前 ${queue.index+1} / ${queue.items.length} · ${providerName(item.provider)}`}；已完成的账号会保留。</p></div><button class="icon-button" data-action="close" aria-label="关闭">${icon('x')}</button></div>
-    <ol class="platform-progress" aria-live="polite">${queue.items.map((entry,index)=>`<li class="${esc(entry.status)} ${index===queue.index&&!queue.done?'current':''}"><div><b>${providerName(entry.provider)}</b><span>${statuses[entry.status]||esc(entry.status)}</span></div><p>${esc(entry.message)}</p></li>`).join('')}</ol>
-    ${!queue.done?`<div class="notice">${icon('info')}每个平台分别在浏览器中授权。入口不可用时可跳过；取消或关闭会停止整个队列，不撤销已保存账号。</div>`:''}
+    <ol class="platform-progress" aria-live="polite">${queue.items.map((entry,index)=>`<li class="${esc(entry.status)} ${index===queue.index&&!queue.done?'current':''}"><div><b>${providerName(entry.provider)}</b><span>${queueStatusLabel(queue,entry,index)}</span></div><p>${esc(entry.message)}</p></li>`).join('')}</ol>
+    ${!queue.done?`<div class="notice">${icon('info')}${queue.batchId?'同一账号仅需在第一个平台完成一次 LinuxDO 登录与真人验证，后续平台会自动复用该登录继续授权；部分平台仍可能需要你手动确认一次授权同意页。':'每个平台分别在浏览器中授权。'}入口不可用时可跳过；取消或关闭会停止整个队列，不撤销已保存账号。</div>`:''}
     <div class="modal-actions">${queue.done?'<button class="button primary" data-action="close">完成</button>':`<button class="button secondary" data-action="cancel-login">取消全部</button>${item.status==='error'?'<button class="button secondary" data-action="skip-login">跳过此平台</button><button class="button primary" data-action="retry-login">重试此平台</button>':''}${item.status==='oauth_home'&&item.canContinueOAuth?'<button class="button primary" data-action="continue-oauth">继续原站点授权</button>':''}${item.status==='native'&&item.canResume?'<button class="button primary" data-action="resume-login">已完成登录，检测并保存</button>':''}${item.status==='blocked'?'<button class="button primary" data-action="resume-login">我已处理，重新校验</button>':''}${item.status==='detecting'&&item.canResume?'<button class="button secondary" data-action="resume-login">立即检测</button>':''}${item.status==='network'?'<button class="button primary" data-action="retry-poll">重试查询当前授权</button>':''}${item.status==='unknown'?'<span class="field-help">为避免重复账号，不自动重新发起授权。</span>':''}`}</div>`);
+}
+function queueStatusLabel(queue,entry,index){
+  const statuses={oauth_home:'等待继续授权',oauth_returning:'正在返回原站点',pending:'等待',starting:'正在发起',waiting:'等待授权',
+    native:entry.reused?'已复用 LinuxDO 登录 · 等待授权':'等待 Chrome 登录',
+    detecting:'等待验证 · 自动检测',blocked:'等待人工处理',success:'已保存',error:'未完成',network:'连接中断',unknown:'结果待确认',skipped:'已跳过'};
+  return statuses[entry.status]||esc(entry.status);
 }
 async function startQueueItem(queue){
   if(!queueActive(queue)||queue.starting)return;
@@ -373,12 +385,12 @@ async function startQueueItem(queue){
   item.status='starting';item.message='正在请求打开此平台的登录窗口…';
   renderLoginQueue(queue);
   try{
-    const res=await api('/api/login/start',{method:'POST',body:{...queue.options,provider:item.provider}});
+    const res=await api('/api/login/start',{method:'POST',body:{...queue.options,provider:item.provider,...(queue.batchId?{batch_id:queue.batchId}:{})}});
     if(!res.id)throw new Error('服务未返回授权会话编号，结果尚无法确认');
     queue.session=res.id;
     if(!queueActive(queue)){await cancelLoginSession(queue,res.id);return;}
     state.loginSession=res.id;
-    item.status='waiting';item.message=res.message||'请在浏览器中完成当前平台授权。';
+    item.status='waiting';item.message=res.message||(queue.batchId&&queue.index>0?'正在复用已登录的 LinuxDO 会话继续授权…':'请在浏览器中完成当前平台授权。');
     renderLoginQueue(queue);
     void pollLogin(queue);
   }catch(error){
@@ -408,7 +420,7 @@ async function pollLogin(queue){
       if(result.status==='unavailable')item.message=result.message||`平台不支持或未提供 ${methodName(queue.options.method)} 入口。`;
       renderLoginQueue(queue);return;
     }
-    item.canResume=!!result.verification_paused;item.canContinueOAuth=!!result.oauth_continue_available;
+    item.reused=!!result.batch_reused;item.canResume=!!result.verification_paused;item.canContinueOAuth=!!result.oauth_continue_available;
     item.status=result.stage==='linuxdo_home'?'oauth_home':result.stage==='resuming_oauth'?'oauth_returning':result.stage==='native_login'?'native':result.verification_auto?'detecting':result.verification_paused?'blocked':'waiting';renderLoginQueue(queue);
     loginPoll=setTimeout(()=>pollLogin(queue),1000);
   }catch(error){
@@ -419,7 +431,7 @@ async function pollLogin(queue){
 }
 function advanceQueue(queue){
   if(!queueActive(queue))return;
-  if(queue.index+1>=queue.items.length){queue.done=true;renderLoginQueue(queue);return;}
+  if(queue.index+1>=queue.items.length){queue.done=true;closeLoginBatch(queue);renderLoginQueue(queue);return;}
   queue.index++;
   // 等当前轮询退出后才发起下一平台，避免共享状态与轮询重叠。
   loginPoll=setTimeout(()=>startQueueItem(queue),0);

@@ -6,6 +6,7 @@ import os
 import sys
 import time
 import math
+from datetime import datetime, timezone
 from pathlib import Path
 import httpx
 from playwright.async_api import Error as PlaywrightError
@@ -102,9 +103,12 @@ def classify_response(status_code, body):
 
 class BrowserSession:
     """Same-origin browser fetch; avoids TLS fingerprint rejection by the site WAF."""
-    def __init__(self, provider, cookies, site_cookie_cache=None, proxy=None, auth_token=None):
+    def __init__(self, provider, cookies, site_cookie_cache=None, proxy=None, auth_token=None, bearer=False):
         self.provider = provider
         self.cookies = cookies
+        # bearer: a New API site whose console authenticates with a Bearer access token
+        # instead of a `session` cookie. Sub2API is always bearer.
+        self.bearer = bearer
         self.site_cookie_cache = site_cookies(site_cookie_cache or [], provider)
         self.browser = None
         self.proxy = proxy
@@ -209,7 +213,7 @@ class BrowserSession:
           const target = new URL(o.path, o.origin);
           if (location.origin !== o.origin || target.origin !== o.origin) throw new Error('Unexpected site origin');
           const headers = {'X-Requested-With': 'XMLHttpRequest'};
-          if (o.bearer) { if(o.token) { headers['X-User-UI-Request'] = '1'; headers.Authorization = `Bearer ${o.token}`; } }
+          if (o.bearer) { if(o.token) { if (o.uiHeader) headers['X-User-UI-Request'] = '1'; headers.Authorization = `Bearer ${o.token}`; } }
           else if(o.user != null) headers[o.userHeader] = o.user;
           const options = {method: o.method, headers, credentials: 'same-origin', cache: 'no-store', redirect: 'error'};
           if (o.payload !== null) { headers['Content-Type'] = 'application/json'; options.body = JSON.stringify(o.payload); }
@@ -224,7 +228,8 @@ class BrowserSession:
         }'''
         args = {'path': path, 'user': str(api_user) if api_user is not None and auth else None, 'method': method, 'payload': payload,
                 'userHeader': self.provider.api_user_key, 'origin': self.provider.domain,
-                'bearer': is_sub2api(self.provider), 'token': self.auth_token if auth else None}
+                'bearer': is_sub2api(self.provider) or bool(self.bearer), 'uiHeader': is_sub2api(self.provider),
+                'token': self.auth_token if auth else None}
         for attempt in range(CONTEXT_RETRIES):
             # 间隔发送，避免短时间内连发接口被判定为自动化流量。
             gap = REQUEST_SPACING - (time.monotonic() - self._last_request)
@@ -295,12 +300,24 @@ class CheckinEngine:
                     result.update(status='manual_required', message='登录后未获取到账号标识，请前往官网检查账号状态。')
                     return result
             else:
-                cookies, api_user = ({} if is_sub2api(provider) else {'session': credentials['session']}), credentials['api_user']
+                bearer_session = credentials.get('auth_scheme') == 'bearer'
+                cookies, api_user = ({} if is_sub2api(provider) or bearer_session else {'session': credentials['session']}), credentials['api_user']
             options = {'site_cookie_cache': credentials['site_cookies']} if credentials.get('site_cookies') else {}
             if proxy is not None:
                 options['proxy'] = proxy
             if is_sub2api(provider) and not custom_password:
                 options['auth_token'] = credentials.get('session')
+            if (row['auth_mode'] == 'session' and not provider.checkin_page and not is_sub2api(provider)
+                    and credentials.get('auth_scheme') == 'bearer'):
+                expires = credentials.get('token_expires_at')
+                try:
+                    expired = bool(expires) and datetime.fromisoformat(expires) <= datetime.now(timezone.utc)
+                except ValueError:
+                    expired = False
+                if expired:
+                    return {**result, 'status': 'manual_required',
+                            'message': '该站点的登录令牌已过期，请在账号上点击「重新授权登录」更新；已保存的 LinuxDO 登录会自动带入。'}
+                options.update(auth_token=credentials.get('session'), bearer=True)
             async with BrowserSession(provider, cookies, **options) as client:
                 if provider.checkin_page:
                     return await anyrouter.run_profile_checkin(client, credentials, row['auth_mode'])

@@ -2,6 +2,7 @@
 import asyncio
 import csv
 import io
+import re
 import secrets
 import time
 import uuid
@@ -100,11 +101,20 @@ class LoginIn(BaseModel):
     name: str | None = Field(default=None, max_length=40)
     interval_hours: int = Field(default=6, ge=1, le=168)
     account_id: int | None = Field(default=None, ge=1)
+    batch_id: str | None = Field(default=None, max_length=64)
+    identity_account_id: int | None = Field(default=None, ge=1)
 
     @field_validator('name')
     @classmethod
     def strip_name(cls, value):
         return value.strip() if isinstance(value, str) else value
+
+    @field_validator('batch_id')
+    @classmethod
+    def validate_batch_id(cls, value):
+        if value is not None and not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', value):
+            raise ValueError('批次标识格式无效')
+        return value
 
     @model_validator(mode='after')
     def validate_login(self):
@@ -373,6 +383,10 @@ async def start_login(data: LoginIn):
             if data.account_id in queued or data.account_id in active:
                 raise LoginConflict('账号正在排队或运行，暂不能重新授权')
             options = {'proxy': data.proxy} if data.proxy is not None else {}
+            if data.batch_id is not None:
+                options['batch_id'] = data.batch_id
+            if data.identity_account_id is not None:
+                options['identity_account_id'] = data.identity_account_id
             session = login_flow.start(data.provider, data.method, data.name, data.account_id, data.interval_hours, **options)
     except LookupError as error:
         raise HTTPException(404, str(error))
@@ -409,6 +423,13 @@ async def continue_oauth(session_id: str):
 async def cancel_login(session_id: str):
     cancelled = login_flow.cancel(session_id)
     return {'ok': cancelled, **(login_flow.view(session_id) or {})}
+
+
+@app.post('/api/login/batch/{batch_id}/close')
+async def close_login_batch(batch_id: str):
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', batch_id):
+        raise HTTPException(404, '批次标识格式无效')
+    return {'ok': await login_flow.close_native_batch(batch_id)}
 
 
 @app.get('/api/health')
