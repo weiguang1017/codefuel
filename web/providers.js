@@ -167,17 +167,15 @@ async function probeSite(form,force=false){
     try{
       const reply=await api('/api/providers/probe',{method:'POST',body:{domain},signal:controller.signal});
       if(!current())return null;
-      if(reply.canonical_domain&&reply.canonical_domain!==domain){
-        probe.result=reply;
-        output.dataset.state='unknown';
-        output.textContent=`该网址最终会跳转到 ${reply.canonical_domain}，与你填写的地址不一致；请把上方网址改为这个地址后重新检测，否则登录状态可能无法被正确识别。`;
-        $('#site-apply-probe',form).hidden=true;
+      const hint=reply.canonical_domain&&reply.canonical_domain!==domain
+        ?` 站点声明的服务地址是 ${reply.canonical_domain}，与填写的网址不同；如授权后浏览器停在该地址，请把网址改为它。`:'';
+      probe.result=reply;
+      if(!form.dataset.id&&!probe.manual&&applySiteProbe(form,reply)){
+        if(hint)output.textContent+=hint;
         return reply;
       }
-      probe.result=reply;
-      if(!form.dataset.id&&!probe.manual&&applySiteProbe(form,reply))return reply;
       output.dataset.state=reply.recognized?'suggestion':'unknown';
-      output.textContent=reply.message+(reply.recognized&&(probe.manual||form.dataset.id)?' 已保留当前配置。':'');
+      output.textContent=reply.message+(reply.recognized&&(probe.manual||form.dataset.id)?' 已保留当前配置。':'')+hint;
       $('#site-apply-probe',form).hidden=!reply.recognized||!!form.dataset.id||!Object.prototype.hasOwnProperty.call(siteTemplates,reply.template);
       return reply;
     }catch(error){

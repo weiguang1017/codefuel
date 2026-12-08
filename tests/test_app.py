@@ -941,6 +941,22 @@ async def test_browser_source_labels_and_independent_accounts(db, provider, meth
     assert db.credentials(db.account(second.account)) == {'session': 'second-isolated-cookie', 'api_user': '13'}
 
 
+@pytest.mark.asyncio
+async def test_same_site_identity_updates_existing_account_instead_of_duplicating(db):
+    from backend.login_flow import LoginFlow, LoginSession
+    flow = LoginFlow(db)
+    first = LoginSession('agentrouter', 'linuxdo', '原备注')
+    await flow._persist(first, {'id': 7}, 'first-cookie')
+    again = LoginSession('agentrouter', 'linuxdo', '新备注', interval_hours=24)
+    await flow._persist(again, {'id': 7}, 'second-cookie')
+    assert again.status == 'success' and again.account == first.account
+    assert len(db.accounts()) == 1
+    row = db.account(first.account)
+    assert row['name'] == '原备注' and row['interval_hours'] == 6
+    assert db.credentials(row)['session'] == 'second-cookie'
+    assert '未重复创建' in again.message
+
+
 def test_edit_provider_returns_conflict_without_modifying_credentials(client):
     account_id = client.post('/api/accounts', json=account(), headers=client.write_headers).json()['id']
     before = dict(main.store.account(account_id))

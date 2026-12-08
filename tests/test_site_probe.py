@@ -48,6 +48,27 @@ async def test_public_protocols_are_probed_without_selected_mode_or_credentials(
     browser.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('declared,hint', [
+    ('https://api.fixture.example', 'https://api.fixture.example'),
+    ('https://fixture.example', None),
+    ('http://localhost:3000', None),
+])
+async def test_declared_server_address_is_only_a_hint_without_extra_requests(monkeypatch, declared, hint):
+    requests = []
+    def handler(request):
+        requests.append(request)
+        if request.url.path == '/api/v1/settings/public': return httpx.Response(404)
+        return httpx.Response(200, json={'success': True, 'data': {
+            'system_name': 'fixture', 'checkin_enabled': True, 'server_address': declared}})
+    original = httpx.AsyncClient
+    monkeypatch.setattr(site_probe.httpx, 'AsyncClient', lambda **options: original(transport=httpx.MockTransport(handler), **options))
+    monkeypatch.setattr(site_probe, 'browser_available', lambda: False)
+    result = await site_probe.probe_site('https://fixture.example')
+    assert result['template'] == 'newapi' and result.get('canonical_domain') == hint
+    assert len(requests) == 2
+
+
 def test_conflicting_protocols_require_manual_choice():
     result = site_probe.choose_result([
         {'recognized': True, 'protocol': 'newapi'}, {'recognized': True, 'protocol': 'sub2api'}])
