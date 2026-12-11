@@ -342,6 +342,7 @@ class LoginFlow:
                 'oauth_continue_available': session.oauth_continue_available,
                 'batch_id': session.batch_id,
                 'batch_reused': getattr(session, 'batch_reused', False),
+                'result': getattr(session, 'assisted_result', None),
                 'identity_seeded': getattr(session, 'identity_seeded', False)}
 
     def continue_oauth(self, session_id):

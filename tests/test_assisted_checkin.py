@@ -154,3 +154,58 @@ async def test_configured_checkin_page_is_opened(window, monkeypatch):
 def test_checkin_page_must_be_a_site_path(value):
     with pytest.raises(ValueError):
         CustomProviderIn(name='fixture', domain='https://fixture.example', checkin_page_path=value)
+
+
+def test_human_check_failure_is_listed_as_pending_and_cleared_by_a_checkin(window):
+    from backend.human_check import HUMAN_CHECK_PREFIX
+    window.db.patch(window.account, status='manual_required', last_message=HUMAN_CHECK_PREFIX + '（如 Cloudflare Turnstile）')
+    assert window.db.public_account(window.db.account(window.account))['assisted_pending'] is True
+    window.db.patch(window.account, status='manual_required', last_message='登录状态已失效，请重新授权。')
+    assert window.db.public_account(window.db.account(window.account))['assisted_pending'] is False
+    window.db.patch(window.account, status='synced', last_message=HUMAN_CHECK_PREFIX)
+    assert window.db.public_account(window.db.account(window.account))['assisted_pending'] is False
+
+
+@pytest.mark.asyncio
+async def test_assisted_result_is_exposed_without_credentials(window):
+    window.read.side_effect = [before(45000), ({'id': 7, 'quota': 45000, 'used_quota': 0}, {'session': 'secret-token', 'site_cookies': []})]
+    session = assisted.start(window.flow, window.account)
+    try:
+        await eventually(lambda: session.stage == 'assisted_checkin')
+        assert window.flow.resume_verification(session.id)
+        await asyncio.wait_for(session.task, 3)
+        view = window.flow.view(session.id)
+        assert view['result'] == 'synced' and 'secret-token' not in str(view)
+    finally:
+        await window.flow.close()
+
+
+@pytest.mark.asyncio
+async def test_reminder_is_sent_once_per_day_with_text_as_arguments(monkeypatch):
+    from backend import human_check
+    monkeypatch.setattr(human_check, '_notified', {})
+    monkeypatch.setattr(human_check.sys, 'platform', 'darwin')
+    calls = []
+    async def fake_exec(*args, **kwargs):
+        calls.append(args)
+        process = SimpleNamespace(returncode=0)
+        async def wait(): return 0
+        process.wait = wait
+        return process
+    monkeypatch.setattr(human_check.asyncio, 'create_subprocess_exec', fake_exec)
+    assert await human_check.notify_once(1, 'AnyToken', 'quote" & do shell script "x')
+    assert not await human_check.notify_once(1, 'AnyToken', 'again')
+    assert len(calls) == 1
+    script = ' '.join(calls[0][1:7])
+    assert 'quote' not in script and 'quote' in calls[0][7]
+
+
+@pytest.mark.asyncio
+async def test_reminder_is_skipped_off_macos(monkeypatch):
+    from backend import human_check
+    monkeypatch.setattr(human_check, '_notified', {})
+    monkeypatch.setattr(human_check.sys, 'platform', 'win32')
+    called = AsyncMock()
+    monkeypatch.setattr(human_check.asyncio, 'create_subprocess_exec', called)
+    assert not await human_check.notify_once(2, 'AnyToken', 'fixture')
+    called.assert_not_awaited()

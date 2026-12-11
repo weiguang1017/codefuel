@@ -10,6 +10,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from .paths import DB_NAME, data_dir
 from .proxy import public_proxy
 from .providers import PROVIDERS
+from .human_check import is_pending
 
 DATA_DIR = data_dir()
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -176,6 +177,7 @@ class Store:
         data['proxy'] = public_proxy(self.credentials(row).get('proxy'))
         provider = PROVIDERS.get(row['provider'])
         data['currency'] = provider.currency if provider else 'USD'
+        data['assisted_pending'] = is_pending(row)
         return data
 
     def accounts(self, enabled_only=False):

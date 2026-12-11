@@ -132,3 +132,9 @@ button.status-badge{border:0;font-family:inherit;line-height:inherit}
 .update-progress{height:8px;background:#e8eee9;border-radius:99px;overflow:hidden;margin:6px 0 12px}
 .update-progress-bar{height:100%;background:#668d72;border-radius:99px;transition:width .4s}
 .update-installing{display:flex;align-items:center;gap:8px}
+
+/* 需要人机验证的站点：今日待手动签到提醒 */
+.notice.assisted-banner{display:flex;align-items:center;gap:12px;margin-bottom:16px}
+.notice.assisted-banner .grow{flex:1;min-width:0}
+.notice.assisted-banner p{margin:2px 0 0}
+.notice.assisted-banner .button{flex-shrink:0}

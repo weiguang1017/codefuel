@@ -23,7 +23,7 @@ from .paths import APP_NAME, APP_VERSION, resource_root
 from .proxy import ProxyConfig, normalize_proxy
 from .protocols import resolve_custom_protocol
 from .site_probe import probe_site
-from . import assisted_checkin
+from . import assisted_checkin, human_check
 from . import updater
 
 ROOT = resource_root()
@@ -266,6 +266,10 @@ async def execute(account_id, trigger):
             store.patch(account_id, encrypted=store.encrypt_credentials({**store.credentials(row), **updated_session}))
         cooldown_hours = result.pop('_cooldown_hours', None)
         store.finish_run(run_id, account_id, result, trigger, cooldown_hours=cooldown_hours)
+        if (trigger == 'scheduled' and result.get('status') == 'manual_required'
+                and str(result.get('message', '')).startswith(human_check.HUMAN_CHECK_PREFIX)):
+            provider = PROVIDERS.get(row['provider'])
+            await human_check.notify_once(account_id, (provider.display_name or provider.name) if provider else row['provider'], row['name'])
     except asyncio.CancelledError:
         message = ('签到任务超时，已停止本次执行。签到结果未确认，可重新执行或到官网核对。'
                    if deadline and deadline.expired() else

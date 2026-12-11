@@ -27,7 +27,7 @@ async function api(path, options={}) {
   return response.json();
 }
 async function refresh(silent=false){
-  try{const res=await fetch('/api/bootstrap'); if(!res.ok)throw new Error(); state.data=await res.json(); render(); if(!updateChecked){updateChecked=true;checkUpdate();} }
+  try{const res=await fetch('/api/bootstrap'); if(!res.ok)throw new Error(); state.data=await res.json(); render(); noticeNewPending(); if(!updateChecked){updateChecked=true;checkUpdate();} }
   catch{if(!silent)toast('无法连接本地服务，请确认启动窗口仍在运行。')}
 }
 function timeLabel(value, date=false){
@@ -60,8 +60,8 @@ function accountsPanel(overview=false){
 }
 function recentRuns(limit=5){const runs=state.data.runs.slice(0,limit);return `<section class="panel"><div class="panel-head"><div class="panel-title">最近动态</div><button class="panel-link" data-view="logs">完整日志${icon('arrow')}</button></div>${runs.length?runs.map(r=>`<button class="recent-item" style="width:100%;background:none;border-left:0;border-right:0;border-bottom:0;text-align:left" data-action="log" data-id="${r.id}"><span class="provider-badge ${r.provider==='anyrouter'?'any':r.provider==='agentrouter'?'agent':'custom'}" style="width:27px;height:27px;font-size:14px">${esc((allProviders().find(p=>p.id===r.provider)?.name||r.provider).slice(0,1))}</span><div class="grow"><b style="font-weight:500;color:#64736a">${esc(r.account_name)}</b><small>${providerName(r.provider)} · ${triggerLabel(r.trigger)}</small></div>${statusBadge(r.status)}<time>${timeLabel(r.started_at)}</time>${icon('chevron')}</button>`).join(''):`<div class="empty-row"><div class="empty-state">${icon('list')}<b>还没有运行记录</b><p>每次执行都会留下可追溯的结果</p></div></div>`}</section>`;}
 function referralBanner(){return `<section class="referral-banner"><div class="referral-banner-icon">${icon('gift')}</div><div class="referral-banner-text"><b>还没账号？通过专属链接注册，额外多得 <em>$50.00</em> 奖励额度</b><p>注册后把账号加进码粮，每日签到持续累积额度</p></div><div class="referral-banner-links"><a class="referral-link" href="https://agentrouter.org/register?aff=MBCp" target="_blank" rel="noopener">注册 AgentRouter${icon('arrow')}</a><a class="referral-link" href="https://anyrouter.top/register?aff=x73u" target="_blank" rel="noopener">注册 AnyRouter${icon('arrow')}</a></div></section>`;}
-function overview(){return `${referralBanner()}${currencyPicker()}${stats()}<div class="overview-grid">${chart()}${schedule()}</div>${accountsPanel(true)}<div class="recent-grid">${recentRuns()}</div>`;}
-function accountsView(){return `<div class="toolbar"><div class="search">${icon('search')}<input id="account-search" value="${esc(state.query)}" placeholder="搜索账号名称…" aria-label="搜索账号"></div><div class="filter-group">${[['all','全部平台'],...providers().map(p=>[p.id,p.name]),...Array.from(new Set(state.data.accounts.map(a=>a.provider))).filter(id=>!providers().some(p=>p.id===id)).map(id=>[id,id])].map(([v,t])=>`<button class="filter ${state.filter===v?'active':''}" data-filter="${esc(v)}">${esc(t)}</button>`).join('')}</div></div><div class="view-panel">${accountsPanel()}</div>`;}
+function overview(){return `${assistedBanner()}${referralBanner()}${currencyPicker()}${stats()}<div class="overview-grid">${chart()}${schedule()}</div>${accountsPanel(true)}<div class="recent-grid">${recentRuns()}</div>`;}
+function accountsView(){return `<div class="toolbar"><div class="search">${icon('search')}<input id="account-search" value="${esc(state.query)}" placeholder="搜索账号名称…" aria-label="搜索账号"></div><div class="filter-group">${[['all','全部平台'],...providers().map(p=>[p.id,p.name]),...Array.from(new Set(state.data.accounts.map(a=>a.provider))).filter(id=>!providers().some(p=>p.id===id)).map(id=>[id,id])].map(([v,t])=>`<button class="filter ${state.filter===v?'active':''}" data-filter="${esc(v)}">${esc(t)}</button>`).join('')}</div></div>${assistedBanner()}<div class="view-panel">${accountsPanel()}</div>`;}
 function logsView(){const runs=state.data.runs;return `<section class="panel"><div class="panel-head"><div><div class="panel-title">运行日志</div><div class="panel-sub">展示最近 100 条 · 原始凭据不会写入日志</div></div><button class="button secondary small" data-action="export">${icon('download')}导出 CSV</button></div><div class="table-wrap"><table class="account-table"><thead><tr><th>执行时间</th><th>账号 / 平台</th><th>触发方式</th><th>状态</th><th>额度变化</th><th>结果说明</th><th></th></tr></thead><tbody>${runs.length?runs.map(r=>`<tr><td style="white-space:nowrap">${timeLabel(r.started_at,true)}</td><td><div class="account-name">${esc(r.account_name)}<small>${providerName(r.provider)}</small></div></td><td>${triggerLabel(r.trigger,true)}</td><td>${statusBadge(r.status)}</td><td class="balance ${r.reward>0?'success-text':''}">${r.reward==null?'—':(r.reward>0?'+':'')+money(r.reward,r.currency)}</td><td class="log-message">${esc(r.message)}</td><td><button class="icon-button" data-action="log" data-id="${r.id}">${icon('chevron')}</button></td></tr>`).join(''):`<tr><td colspan="7" class="empty-row"><div class="empty-state">${icon('list')}<b>日志还是空的</b><p>点击「立即签到全部」或单账号的播放按钮开始</p></div></td></tr>`}</tbody></table></div></section>`;}
 function render(){
   if(!state.data)return;
@@ -86,35 +86,76 @@ function showAccountStatus(account){
 function stopLoginPoll(){clearTimeout(loginPoll);loginPoll=null;}
 // Human-completed check-in for sites that require a human verification (e.g. Turnstile).
 const assistedEligible = a => !!a && a.auth_mode==='session' && !!allProviders().find(p=>p.id===a.provider)?.custom;
-async function startAssisted(accountId){
-  const res=await api(`/api/accounts/${accountId}/assisted-checkin`,{method:'POST',body:{}});
-  state.assisted={id:res.id,status:res.status,message:'正在打开站点钱包页…',canResume:false,done:false};
-  renderAssisted();void pollAssisted(res.id);
+const assistedPending = () => (state.data?.accounts||[]).filter(a=>a.assisted_pending&&assistedEligible(a));
+const siteLabel = a => `${allProviders().find(p=>p.id===a.provider)?.name||a.provider} · ${a.name}`;
+function assistedBanner(){
+  const list=assistedPending();if(!list.length)return '';
+  return `<section class="notice assisted-banner" role="status">${icon('info')}<div class="grow"><b>今日有 ${list.length} 个站点需要手动签到</b><p>${list.map(a=>esc(siteLabel(a))).join('、')}：签到需要人机验证，后台无法自动完成。</p></div><button class="button primary small" data-action="assisted-queue">开始依次签到</button></section>`;
+}
+function noticeNewPending(){
+  state.seenPending=state.seenPending||new Set();
+  const fresh=assistedPending().filter(a=>!state.seenPending.has(a.id));
+  fresh.forEach(a=>state.seenPending.add(a.id));
+  if(fresh.length&&!state.assisted)toast(`${fresh.map(siteLabel).join('、')} 需要手动签到，可点击「开始依次签到」。`);
+}
+function startAssistedQueue(ids){
+  if(state.assisted&&!state.assisted.allDone)return;
+  const items=ids.map(id=>{const a=state.data.accounts.find(x=>x.id===id);return {accountId:id,label:a?siteLabel(a):String(id),status:'pending',message:'等待'};});
+  if(!items.length)return;
+  state.assisted={items,index:0,id:null,message:'正在打开站点签到页…',canResume:false,allDone:false};
+  void runAssistedItem(state.assisted);
+}
+async function runAssistedItem(s){
+  if(state.assisted!==s)return;
+  const item=s.items[s.index];
+  item.status='running';s.id=null;s.canResume=false;s.message='正在打开站点签到页…';renderAssisted();
+  try{
+    const res=await api(`/api/accounts/${item.accountId}/assisted-checkin`,{method:'POST',body:{}});
+    if(state.assisted!==s){void api(`/api/login/${encodeURIComponent(res.id)}/cancel`,{method:'POST',body:{}}).catch(()=>{});return;}
+    s.id=res.id;void pollAssisted(s,res.id);
+  }catch(error){item.status='failed';item.message=error.message;finishAssistedItem(s);}
+}
+function finishAssistedItem(s){
+  if(state.assisted!==s)return;
+  s.id=null;s.canResume=false;
+  if(s.index+1<s.items.length){s.index++;renderAssisted();loginPoll=setTimeout(()=>runAssistedItem(s),800);}
+  else{s.allDone=true;renderAssisted();void refresh(true);}
 }
 function renderAssisted(){
   const s=state.assisted;if(!s)return;
-  modal(`<div class="modal-head"><div><h2>手动协助签到</h2><p>验证与签到由你在浏览器中完成，程序只核对余额并记录结果。</p></div><button class="icon-button" data-action="close" aria-label="关闭">${icon('x')}</button></div>
-    <div class="log-detail" aria-live="polite">${esc(s.message)}</div>
-    ${s.done?'':`<div class="notice">${icon('info')}程序不会点击签到按钮或处理人机验证；关闭此窗口会取消本次核对，不影响你在站点上的操作。</div>`}
-    <div class="modal-actions">${s.done?'<button class="button primary" data-action="close">完成</button>':`<button class="button secondary" data-action="assisted-cancel">取消</button>${s.canResume?'<button class="button primary" data-action="assisted-resume">我已签到，核对结果</button>':''}`}</div>`);
+  const multi=s.items.length>1,item=s.items[s.index];
+  const names={pending:'等待',running:'进行中',success:'已签到',synced:'已同步',failed:'未完成',cancelled:'已跳过'};
+  const cls={success:'success',synced:'success',failed:'error',cancelled:'skipped'};
+  const gained=s.items.filter(e=>e.status==='success').length;
+  const head=s.allDone?(multi?`${gained} / ${s.items.length} 个站点余额已增加；其余请查看各站说明。`:'本次手动签到已结束。')
+    :multi?`当前 ${s.index+1} / ${s.items.length} · ${esc(item.label)}`:'验证与签到由你在浏览器中完成，程序只核对余额并记录结果。';
+  const body=multi?`<ol class="platform-progress" aria-live="polite">${s.items.map((e,i)=>`<li class="${cls[e.status]||''} ${i===s.index&&!s.allDone?'current':''}"><div><b>${esc(e.label)}</b><span>${names[e.status]||esc(e.status)}</span></div><p>${esc(i===s.index&&!s.allDone?s.message:e.message)}</p></li>`).join('')}</ol>`
+    :`<div class="log-detail" aria-live="polite">${esc(s.allDone?item.message:s.message)}</div>`;
+  modal(`<div class="modal-head"><div><h2>${multi?'依次手动签到':'手动协助签到'}</h2><p>${head}</p></div><button class="icon-button" data-action="close" aria-label="关闭">${icon('x')}</button></div>
+    ${body}
+    ${s.allDone?'':`<div class="notice">${icon('info')}程序不会点击签到按钮或处理人机验证；每个站点会单独打开一个 Chrome 窗口，核对后自动进入下一个。关闭此窗口会停止剩余站点。</div>`}
+    <div class="modal-actions">${s.allDone?'<button class="button primary" data-action="close">完成</button>':`<button class="button secondary" data-action="assisted-cancel">${multi?'取消全部':'取消'}</button>${multi&&s.id?'<button class="button secondary" data-action="assisted-skip">跳过此站点</button>':''}${s.canResume?'<button class="button primary" data-action="assisted-resume">我已签到，核对结果</button>':''}`}</div>`);
 }
-async function pollAssisted(id){
-  const s=state.assisted;if(!s||s.id!==id||s.done)return;
+async function pollAssisted(s,id){
+  if(state.assisted!==s||s.id!==id)return;
   try{
     const r=await api(`/api/login/${encodeURIComponent(id)}`);
-    if(state.assisted!==s)return;
+    if(state.assisted!==s||s.id!==id)return;
     s.message=r.message||s.message;s.canResume=!!r.verification_paused;
-    s.done=!['starting','waiting','verifying'].includes(r.status);
+    if(!['starting','waiting','verifying'].includes(r.status)){
+      const item=s.items[s.index];item.message=s.message;
+      item.status=r.result==='success'?'success':r.result==='synced'?'synced':r.status==='cancelled'?'cancelled':'failed';
+      finishAssistedItem(s);return;
+    }
     renderAssisted();
-    if(s.done){await refresh(true);return;}
-  }catch(error){if(state.assisted!==s)return;s.message=`查询失败：${error.message}，正在重试…`;renderAssisted();}
-  loginPoll=setTimeout(()=>pollAssisted(id),1000);
+  }catch(error){if(state.assisted!==s||s.id!==id)return;s.message=`查询失败：${error.message}，正在重试…`;renderAssisted();}
+  loginPoll=setTimeout(()=>pollAssisted(s,id),1000);
 }
 function closeModal(){
   if(typeof cancelSiteProbe==='function')cancelSiteProbe($('#provider-form'));
   stopLoginPoll();
   const assisted=state.assisted;state.assisted=null;
-  if(assisted&&!assisted.done)void api(`/api/login/${encodeURIComponent(assisted.id)}/cancel`,{method:'POST',body:{}}).then(()=>refresh(true)).catch(()=>{});
+  if(assisted&&!assisted.allDone&&assisted.id)void api(`/api/login/${encodeURIComponent(assisted.id)}/cancel`,{method:'POST',body:{}}).then(()=>refresh(true)).catch(()=>{});
   const queue=state.loginQueue;
   if(queue){
     queue.stopped=true;
@@ -483,7 +524,9 @@ document.addEventListener('click',async e=>{const btn=e.target.closest('button')
  else if(btn.dataset.method){state.loginMethod=btn.dataset.method;state.reauth=isBrowser(btn.dataset.method);syncMethod();}
  else if(btn.dataset.action==='select-all-platforms'){state.selectedProviders=eligibleProviders().map(p=>p.id);platformPicker();}
  else if(btn.dataset.action==='cancel-login')closeModal();
- else if(btn.dataset.action==='assisted-checkin'){btn.disabled=true;await startAssisted(Number(btn.dataset.id));}
+ else if(btn.dataset.action==='assisted-checkin'){startAssistedQueue([Number(btn.dataset.id)]);}
+ else if(btn.dataset.action==='assisted-queue'){startAssistedQueue(assistedPending().map(a=>a.id));}
+ else if(btn.dataset.action==='assisted-skip'){const s=state.assisted;if(s&&!s.allDone&&s.id){const id=s.id,item=s.items[s.index];item.status='cancelled';item.message='已跳过，未记录签到结果。';stopLoginPoll();finishAssistedItem(s);void api(`/api/login/${encodeURIComponent(id)}/cancel`,{method:'POST',body:{}}).catch(()=>{});}}
  else if(btn.dataset.action==='assisted-cancel')closeModal();
  else if(btn.dataset.action==='assisted-resume'){const s=state.assisted;if(s&&!s.done&&s.canResume){s.canResume=false;s.message='正在核对本站身份与签到后余额…';renderAssisted();await api(`/api/login/${encodeURIComponent(s.id)}/resume`,{method:'POST',body:{}});}}
  else if(btn.dataset.action==='retry-login'){const q=state.loginQueue;if(queueActive(q)&&q.items[q.index].status==='error')void startQueueItem(q);}

@@ -19,6 +19,7 @@ from .quota import quota_snapshot
 from .protocols import is_sub2api, response_data, profile_snapshot, ProtocolMismatch
 from .agreements import setup_agreement_guard, accept_site_agreements
 from .cookies import site_cookies
+from .human_check import HUMAN_CHECK_PREFIX
 from .retry import RETRY_DELAYS, transient_error, transient_status
 from .proxy import browser_proxy, proxy_failure_message
 from .upstream_imports import (get_playwright_proxy, login_with_credentials, prepare_browser_page,
@@ -431,8 +432,8 @@ class CheckinEngine:
                             http_status = response.get('status')
                             if needs_human_check(body):
                                 status = 'manual_required'
-                                message = ('该站点签到需要人机验证（如 Cloudflare Turnstile），后台无法自动完成；'
-                                           '请在官网钱包页手动签到，或在站点管理中改为「仅同步余额」。'
+                                message = (HUMAN_CHECK_PREFIX + '（如 Cloudflare Turnstile），后台无法自动完成；'
+                                           '请点击「开始依次签到」或账号上的手动签到按钮完成，或在站点管理中改为「仅同步余额」。'
                                            + (f'站点提示：「{reason}」' if reason else ''))
                             elif http_status != 200:
                                 message = (f'签到接口 {provider.sign_in_path} 返回 HTTP {http_status}'

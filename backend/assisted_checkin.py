@@ -244,6 +244,7 @@ async def _run_locked(flow, session, executable):
         if before and before.get('balance') is not None and 'before_balance' not in result:
             result['before_balance'] = before['balance']
         store.finish_run(run_id, row['id'], result, 'manual')
+        session.assisted_result = result['status']
         _finish(session, 'success' if result['status'] in ('success', 'synced') else
                 'cancelled' if result['status'] == 'interrupted' else 'failed', result['message'])
 
