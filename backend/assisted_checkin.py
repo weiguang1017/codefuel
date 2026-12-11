@@ -147,10 +147,11 @@ async def _run_locked(flow, session, executable):
                         await context.add_cookies(seed)
                 except Exception:
                     pass
-            await native.open_target(provider.domain + WALLET_PATH,
+            page_path = getattr(provider, 'checkin_page_path', None) or WALLET_PATH
+            await native.open_target(provider.domain + page_path,
                                      close_tabs=[getattr(tab, 'id', None) for tab in await native.tabs()])
             session.status, session.stage = 'waiting', 'assisted_login'
-            session.message = ('已在 Chrome 打开钱包页。如需登录请先登录（已保存的 LinuxDO 登录会自动带入）；'
+            session.message = (f'已在 Chrome 打开签到页 {page_path}。如需登录请先登录（已保存的 LinuxDO 登录会自动带入）；'
                                '登录后程序会先读取一次签到前余额，页面会刷新一次。')
             deadline = time.monotonic() + WINDOW_TIMEOUT
             settled_since = None

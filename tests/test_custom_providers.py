@@ -323,3 +323,21 @@ async def test_browser_request_respects_custom_header_and_origin(monkeypatch):
             await browser.close()
     finally:
         server.shutdown();server.server_close();thread.join()
+
+
+@pytest.mark.asyncio
+async def test_missing_checkin_endpoint_names_the_path_and_status(local, monkeypatch):
+    client, db = local
+    provider_id = add(client, template='newapi', quota_per_unit=10, user_info_path='/profile', api_user_key='x-user')
+    account_id = account(client, provider_id)
+    class Session:
+        def __init__(self, provider, cookies, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        async def request(self, path, user, method='GET', payload=None):
+            if method == 'POST': return {'status': 404, 'body': None}
+            return {'status': 200, 'body': {'success': True, 'data': {'id': 7, 'quota': 200, 'used_quota': 0}}}
+    monkeypatch.setattr(engine, 'BrowserSession', Session)
+    result = await engine.CheckinEngine().run(db.account(account_id), db.credentials(db.account(account_id)))
+    assert result['status'] == 'failed'
+    assert 'HTTP 404' in result['message'] and '/api/user/checkin' in result['message']

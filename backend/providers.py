@@ -28,6 +28,8 @@ class Provider(ProviderConfig):
     currency: str = 'USD'
     login_api_path: str = '/api/user/login'
     checkin_page: str | None = None
+    # Page opened for a human-completed check-in (custom sites); None means /wallet.
+    checkin_page_path: str | None = None
 
 
 class CustomProviderIn(BaseModel):
@@ -43,6 +45,7 @@ class CustomProviderIn(BaseModel):
     api_user_key: str = Field(default='new-api-user', max_length=64)
     quota_per_unit: float = Field(default=500000, ge=1, le=1e12, allow_inf_nan=False)
     currency: Literal['USD', 'CNY', 'credits'] = 'USD'
+    checkin_page_path: str | None = Field(default=None, max_length=200)
 
     @field_validator('name')
     @classmethod
@@ -79,6 +82,16 @@ class CustomProviderIn(BaseModel):
         value = value.strip()
         if not re.fullmatch(r'/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]*', value):
             raise ValueError('接口必须是以 / 开头的站内路径，不含参数或跳转地址')
+        return value
+
+    @field_validator('checkin_page_path')
+    @classmethod
+    def validate_checkin_page(cls, value):
+        if value is None or not value.strip():
+            return None
+        value = value.strip()
+        if not re.fullmatch(r'/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]*', value):
+            raise ValueError('签到页面必须是以 / 开头的站内路径，不含参数或跳转地址')
         return value
 
     @field_validator('api_user_key')
@@ -141,6 +154,7 @@ def provider_catalog():
              'sign_in_path': provider.sign_in_path, 'user_info_path': provider.user_info_path,
              'api_user_key': provider.api_user_key,
              'login_api_path': provider.login_api_path,
+             'checkin_page_path': getattr(provider, 'checkin_page_path', None),
              'login_methods': list(provider.login_methods),
              'oauth_availability': provider.oauth_availability}
             for key, provider in PROVIDERS.items()]

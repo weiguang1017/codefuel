@@ -30,6 +30,7 @@ function providerModal(site=null){
       <div class="field"><label for="site-login-api">账号密码登录接口（POST）</label><input id="site-login-api" name="login_api_path" required maxlength="200" value="${esc(p.login_api_path||'/api/user/login')}"></div>
       <div class="field" id="site-sign-field"><label for="site-sign">签到接口路径（POST）</label><input id="site-sign" name="sign_in_path" required maxlength="200" value="${esc(p.sign_in_path||'')}"></div>
       <div class="field"><label for="site-info">余额接口路径（GET）</label><input id="site-info" name="user_info_path" required maxlength="200" value="${esc(p.user_info_path)}"><p class="field-help">New API 使用 session 与 quota 响应；Sub2API 使用 Bearer Token 与 balance 响应。</p></div>
+      <div class="field"><label for="site-checkin-page">签到页面路径（手动签到时打开）</label><input id="site-checkin-page" name="checkin_page_path" maxlength="200" value="${esc(p.checkin_page_path||'')}" placeholder="/wallet"><p class="field-help">站点上有「立即签到」按钮的页面，例如 /wallet、/profile、/redeem；留空使用 /wallet。</p></div>
       <div class="field" id="site-user-header-field"><label for="site-header">用户标识请求头</label><input id="site-header" name="api_user_key" required maxlength="64" value="${esc(p.api_user_key)}"></div>
       <div class="form-grid"><div class="field"><label for="site-currency">额度单位</label><select id="site-currency" name="currency" ${p.units_locked?'disabled':''}>${[['USD','美元额度（USD）'],['CNY','人民币额度（CNY）'],['credits','本站积分']].map(([v,label])=>`<option value="${v}" ${p.currency===v?'selected':''}>${label}</option>`).join('')}</select></div><div class="field" id="site-quota-field"><label for="site-quota">每单位对应的 quota</label><input id="site-quota" name="quota_per_unit" type="number" min="1" max="1000000000000" step="any" required value="${p.quota_per_unit}" ${p.units_locked?'readonly':''}></div></div>
       <p class="field-help" id="site-quota-help">${p.units_locked?'已有账号或历史记录，额度单位与换算已锁定。':'显示额度 = quota ÷ 换算值。New API 通常为 500000；积分原值可填 1。不同站点积分不合并。'}</p>
@@ -90,6 +91,7 @@ function sitePayload(form){
   const data=Object.fromEntries(new FormData(form));
   data.currency=form.elements.currency.value;
   data.quota_per_unit=Number(data.quota_per_unit);
+  data.checkin_page_path=(data.checkin_page_path||'').trim()||null;
   if(data.template==='balance'&&form.dataset.protocol==='true')data.template='sub2api_balance';
   data.sign_in_path=['balance','sub2api_balance'].includes(data.template)?null:data.sign_in_path;
   return data;

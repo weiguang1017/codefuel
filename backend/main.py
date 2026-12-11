@@ -160,7 +160,7 @@ async def invalid_request(request, error):
         labels = {'name': '站点名称', 'domain': 'HTTPS 根网址（不含账号、路径或参数）',
                   'template': '签到模式', 'login_path': '登录页面路径', 'login_api_path': '账号密码登录接口路径', 'sign_in_path': '签到接口路径',
                   'user_info_path': '余额接口路径', 'api_user_key': '用户标识请求头（不能使用保留头）',
-                  'quota_per_unit': '额度换算值', 'currency': '额度单位'}
+                  'quota_per_unit': '额度换算值', 'currency': '额度单位', 'checkin_page_path': '签到页面路径'}
         fields = list(dict.fromkeys(item['loc'][-1] for item in error.errors() if item['loc'][-1] in labels))
         detail = ('站点配置无效，请检查：' + '、'.join(labels[field] for field in fields)
                   if fields else '站点配置包含不支持的字段或格式。')

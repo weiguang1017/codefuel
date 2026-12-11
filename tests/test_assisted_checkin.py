@@ -135,3 +135,22 @@ def test_builtin_and_password_accounts_are_not_supported(window):
         with pytest.raises(ValueError):
             assisted.start(window.flow, account_id)
     assert window.db.runs() == []
+
+
+@pytest.mark.asyncio
+async def test_configured_checkin_page_is_opened(window, monkeypatch):
+    config = CustomProviderIn(name='fixture', domain='https://fixture.example', checkin_page_path='/redeem')
+    monkeypatch.setitem(PROVIDERS, 'fixture', config.provider('fixture'))
+    window.read.side_effect = ['mismatch']
+    session = assisted.start(window.flow, window.account)
+    try:
+        await asyncio.wait_for(session.task, 3)
+        assert window.opens == ['https://fixture.example/redeem']
+    finally:
+        await window.flow.close()
+
+
+@pytest.mark.parametrize('value', ['https://evil.example/x', '/wallet?next=//evil', 'wallet'])
+def test_checkin_page_must_be_a_site_path(value):
+    with pytest.raises(ValueError):
+        CustomProviderIn(name='fixture', domain='https://fixture.example', checkin_page_path=value)

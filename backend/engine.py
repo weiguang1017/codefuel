@@ -428,11 +428,18 @@ class CheckinEngine:
                         elif status == 'failed':
                             # Only a masked, length-capped copy of the site's message is kept.
                             reason = _safe_site_message(body)
+                            http_status = response.get('status')
                             if needs_human_check(body):
                                 status = 'manual_required'
                                 message = ('该站点签到需要人机验证（如 Cloudflare Turnstile），后台无法自动完成；'
                                            '请在官网钱包页手动签到，或在站点管理中改为「仅同步余额」。'
                                            + (f'站点提示：「{reason}」' if reason else ''))
+                            elif http_status != 200:
+                                message = (f'签到接口 {provider.sign_in_path} 返回 HTTP {http_status}'
+                                           + (f'，站点提示：「{reason}」' if reason else '')
+                                           + ('。该站点可能使用不同的签到接口：请在站点管理的高级配置中核对「签到接口路径」，'
+                                              '或使用手动签到。' if http_status in (404, 405) else
+                                              '。请稍后重试，或检查站点兼容性。'))
                             else:
                                 message = ('签到未获确认' + (f'，站点提示：「{reason}」' if reason else '')
                                            + '。请检查签到路径、登录状态或站点兼容性。')
