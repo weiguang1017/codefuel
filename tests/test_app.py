@@ -316,6 +316,14 @@ def test_response_does_not_accept_html_success():
     assert classify_response(401, {'success': True})[0] == 'manual_required'
 
 
+def test_conflict_status_with_already_checked_message():
+    assert classify_response(409, {'code': 409, 'message': '今天已经签到'})[0] == 'already_checked'
+    assert classify_response(400, {'reason': 'CHECK_IN_ALREADY_DONE'})[0] == 'already_checked'
+    assert classify_response(409, {'message': 'conflict'})[0] == 'failed'
+    assert classify_response(409, '<html>今天已经签到</html>')[0] == 'failed'
+    assert classify_response(401, {'message': '今天已经签到'})[0] == 'manual_required'
+
+
 def test_first_agentrouter_sync_is_not_a_reward():
     # A first snapshot has no baseline, so its total must never be reported as a reward.
     previous_snapshot = False

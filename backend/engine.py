@@ -112,14 +112,31 @@ def needs_human_check(body):
     return any(word in text.lower() for word in HUMAN_CHECK_WORDS)
 
 
+def _is_already_checked(body):
+    """结构化响应中明确表示「今日已签到」。只看 msg/message/reason/error 文本，不做 HTML 推断。"""
+    if not isinstance(body, dict):
+        return False
+    if body.get('reason') == 'CHECK_IN_ALREADY_DONE' or body.get('code') == 'CHECK_IN_ALREADY_DONE':
+        return True
+    texts = [body.get(key) for key in ('msg', 'message', 'error', 'reason')]
+    text = ' '.join(t for t in texts if isinstance(t, str)).lower()
+    return any(word in text for word in ALREADY_WORDS)
+
+
 def classify_response(status_code, body):
     """Return success only for an explicit structured response, never HTML heuristics."""
+    # 部分站点（如 Sub2API 兑换签到 /api/v1/redeem/checkin）对重复签到返回 HTTP 409 等
+    # 4xx 冲突状态，并附带「今天已经签到」之类的结构化提示；这属于「今日已签到」而非失败。
+    # 鉴权（401/403）与限流（429）仍按原逻辑处理，避免掩盖登录失效。
+    if (status_code != 200 and 400 <= status_code < 500 and status_code not in (401, 403, 429)
+            and _is_already_checked(body)):
+        return 'already_checked', '站点确认今日已签到。'
     if status_code != 200:
         return 'manual_required' if status_code in (401, 403, 429) else 'failed', f'站点返回 HTTP {status_code}，请检查登录状态或稍后重试。'
     if not isinstance(body, dict):
         return 'failed', '站点返回了无法识别的内容，可能被防护页拦截。'
     message = str(body.get('msg', body.get('message', '')))
-    if any(word in message.lower() for word in ALREADY_WORDS):
+    if _is_already_checked(body):
         return 'already_checked', '站点确认今日已签到。'
     if body.get('success') is True or body.get('ret') == 1 or body.get('code') == 0:
         return 'success', '签到接口返回成功。'
